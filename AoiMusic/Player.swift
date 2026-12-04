@@ -243,7 +243,7 @@ final class Player: ObservableObject {
     }
     private func installWidgetCommandListener() {
         let observer = Unmanaged.passUnretained(self).toOpaque()
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), observer, aoiWidgetCommandCallback, CFNotificationName(WidgetSharedStore.notificationName), nil, .deliverImmediately)
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), observer, aoiWidgetCommandCallback, WidgetSharedStore.notificationName, nil, .deliverImmediately)
     }
     func consumePendingWidgetCommand() {
         guard let command = WidgetSharedStore.takeCommand() else { return }
