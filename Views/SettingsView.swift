@@ -14,6 +14,15 @@ struct SettingsView: View {
     @State private var showCrop = false
     @State private var showLogs = false
     @State private var savedKey = false
+    private func accentSwatch(index: Int, hex: String) -> some View {
+        let selected = settings.accentIndex == index && !settings.useCustomAccent
+        let ring: Color = selected ? .primary : .clear
+        return Circle()
+            .fill(Color(hex: hex))
+            .frame(width: 29, height: 29)
+            .overlay(Circle().stroke(ring, lineWidth: 2))
+            .onTapGesture { settings.accentIndex = index; settings.useCustomAccent = false }
+    }
     var body: some View {
         NavigationStack {
             Form {
@@ -26,7 +35,7 @@ struct SettingsView: View {
                     Text(AoiStrings.value("accent"))
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: 9) {
                         ForEach(Array(settings.accentHexes.enumerated()), id: \.offset) { index, hex in
-                            Circle().fill(Color(hex: hex)).frame(width: 29, height: 29).overlay(Circle().stroke(settings.accentIndex == index && !settings.useCustomAccent ? .primary : .clear, lineWidth: 2)).onTapGesture { settings.accentIndex = index; settings.useCustomAccent = false }
+                            accentSwatch(index: index, hex: hex)
                         }
                     }
                     TextField(AoiStrings.value("customAccent"), text: $customHex).textInputAutocapitalization(.characters)
