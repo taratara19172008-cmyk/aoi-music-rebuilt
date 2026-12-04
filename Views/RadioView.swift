@@ -12,12 +12,16 @@ struct RadioView: View {
                 Text(AoiStrings.value("radioTitle")).font(.largeTitle.bold())
                 Spacer()
                 Button { Task { await load() } } label: {
-                    Image(systemName: "arrow.clockwise").font(.headline).padding(10).aoiGlass(radius: 14)
+                    Image(systemName: "arrow.clockwise")
+                        .font(.headline)
+                        .padding(10)
+                        .aoiGlass(radius: 14, interactive: true)
                 }
+                .buttonStyle(.plain)
                 .disabled(loading)
             }
 
-            if loading {
+            if loading && stations.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !stations.isEmpty {
                 ScrollView(showsIndicators: false) {
@@ -28,6 +32,11 @@ struct RadioView: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .overlay(alignment: .bottom) {
+                    if loading {
+                        ProgressView().padding(10).aoiGlass(radius: 14, interactive: false)
+                    }
+                }
             } else {
                 VStack(spacing: 14) {
                     ContentUnavailableView(
@@ -35,16 +44,16 @@ struct RadioView: View {
                         systemImage: "dot.radiowaves.left.and.right",
                         description: Text(errorText ?? AoiStrings.value("noStationsHint"))
                     )
-                    if !player.isAuthorized {
-                        Button { player.authorize() } label: {
-                            Label(AoiStrings.value("connectAccount"), systemImage: "apple.logo")
-                                .padding(.horizontal, 18).padding(.vertical, 11)
-                                .aoiGlass(radius: 18)
-                        }
-                        .buttonStyle(.plain)
+                    Button {
+                        Task { await load() }
+                    } label: {
+                        Label(AoiStrings.value("retry"), systemImage: "arrow.clockwise")
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 11)
+                            .aoiGlass(radius: 17, interactive: true)
                     }
-                    Button(AoiStrings.value("retry")) { Task { await load() } }
-                        .buttonStyle(.bordered)
+                    .buttonStyle(.plain)
+                    .disabled(loading)
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -60,26 +69,20 @@ struct RadioView: View {
         loading = true
         errorText = nil
         defer { loading = false }
+
         do {
             stations = try await APIClient.shared.stations(storefront: player.storefront)
-            if stations.isEmpty { errorText = AoiStrings.value("noStationsHint") }
+            if stations.isEmpty {
+                errorText = AoiStrings.value("noStationsHint")
+                EngineBridge.shared.appendLog("radio load completed with zero stations")
+            }
         } catch {
             stations = []
-            EngineBridge.shared.appendLog("radio catalog load failed: \(error.localizedDescription)")
-            if let apiError = error as? APIError {
-                switch apiError {
-                case .missingDeveloperToken:
-                    errorText = AoiStrings.value("radioConfigError")
-                case .http(let status, _) where status == 401:
-                    // Catalog 401 is a Developer Token Authorization-header failure,
-                    // not proof that the listener lacks a Music-User-Token.
-                    errorText = AoiStrings.value("radioConfigError")
-                default:
-                    errorText = AoiStrings.value("radioUnavailable")
-                }
-            } else {
-                errorText = AoiStrings.value("radioUnavailable")
-            }
+            EngineBridge.shared.appendLog("radio load failed: \(error.localizedDescription)")
+            // Show a human-readable retry message. HTTP status and response
+            // details stay in the runtime log; a catalog 401 is not evidence
+            // that the listener needs to sign in or that a specific token is bad.
+            errorText = AoiStrings.value("radioUnavailable")
         }
     }
 }

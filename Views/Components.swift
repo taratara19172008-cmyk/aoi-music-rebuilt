@@ -299,26 +299,36 @@ struct SidebarView: View {
     @Binding var showFavorites: Bool
     @State private var dragY: CGFloat?
     @State private var dragging = false
-    private let stride: CGFloat = 63
-    private let itemHeight: CGFloat = 54
 
+    private let itemHeight: CGFloat = 48
+    private let itemSpacing: CGFloat = 6
+    private let sidebarWidth: CGFloat = 56
+
+    private var itemStride: CGFloat { itemHeight + itemSpacing }
+    private var tabAreaHeight: CGFloat {
+        itemHeight * CGFloat(AppTab.allCases.count) + itemSpacing * CGFloat(max(AppTab.allCases.count - 1, 0))
+    }
+    private var maximumIndicatorOffset: CGFloat { max(0, tabAreaHeight - itemHeight) }
     private var selectedIndex: Int { AppTab.allCases.firstIndex(of: selection) ?? 0 }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 8) {
             ZStack(alignment: .top) {
-                SidebarDropletShape()
-                    .fill(AppSettings.shared.accentTint.opacity(0.22))
-                    .overlay(SidebarDropletShape().stroke(.white.opacity(0.22), lineWidth: 1))
-                    .frame(width: 60, height: itemHeight)
-                    .shadow(color: AppSettings.shared.accentTint.opacity(0.22), radius: 12, y: 4)
-                    .offset(y: max(4, dragY ?? CGFloat(selectedIndex) * stride + 4))
-                    .animation(dragging ? nil : .spring(response: 0.38, dampingFraction: 0.72), value: dragY)
+                Capsule()
+                    .fill(AppSettings.shared.accentTint.opacity(0.115))
+                    .overlay(Capsule().stroke(.white.opacity(0.30), lineWidth: 0.9))
+                    .frame(width: sidebarWidth - 4, height: itemHeight)
+                    .shadow(color: .black.opacity(0.035), radius: 5, x: 0, y: 2)
+                    .offset(y: clampedOffset(dragY ?? CGFloat(selectedIndex) * itemStride))
+                    .animation(
+                        dragging ? nil : .spring(response: 0.39, dampingFraction: 0.70),
+                        value: dragY
+                    )
 
-                VStack(spacing: 9) {
+                VStack(spacing: itemSpacing) {
                     ForEach(AppTab.allCases) { tab in
                         Button {
-                            withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
+                            withAnimation(.spring(response: 0.39, dampingFraction: 0.70)) {
                                 selection = tab
                                 dragY = nil
                                 dragging = false
@@ -330,29 +340,30 @@ struct SidebarView: View {
                                 Text(tab.title)
                                     .font(.system(size: 9, weight: selection == tab ? .semibold : .regular))
                             }
-                            .foregroundStyle(selection == tab ? AppSettings.shared.accentTint : .secondary)
-                            .frame(width: 60, height: itemHeight)
+                            .foregroundStyle(selection == tab ? .primary : .secondary)
+                            .frame(width: sidebarWidth, height: itemHeight)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.top, 4)
             }
-            .frame(height: stride * CGFloat(AppTab.allCases.count - 1) + itemHeight + 8)
+            .frame(width: sidebarWidth, height: tabAreaHeight, alignment: .top)
             .contentShape(Rectangle())
             .simultaneousGesture(
-                DragGesture(minimumDistance: 0)
+                DragGesture(minimumDistance: 3, coordinateSpace: .local)
                     .onChanged { value in
-                        let index = min(max(Int((value.location.y - 4) / stride), 0), AppTab.allCases.count - 1)
-                        // No animation during the gesture: the glass droplet follows
-                        // the finger's vertical coordinate without lag or snapping.
-                        dragY = min(max(value.location.y - 27, 4), stride * CGFloat(AppTab.allCases.count - 1) + 4)
+                        let index = index(for: value.location.y)
+                        // The capsule offset is the finger centre with no animation
+                        // during the drag, and is clamped fully inside the tab area.
+                        dragY = clampedOffset(value.location.y - itemHeight / 2)
                         dragging = true
-                        selection = AppTab.allCases[index]
+                        if selection != AppTab.allCases[index] {
+                            selection = AppTab.allCases[index]
+                        }
                     }
                     .onEnded { value in
-                        let index = min(max(Int((value.location.y - 4) / stride), 0), AppTab.allCases.count - 1)
+                        let index = index(for: value.location.y)
                         withAnimation(.spring(response: 0.40, dampingFraction: 0.68)) {
                             selection = AppTab.allCases[index]
                             dragY = nil
@@ -361,53 +372,34 @@ struct SidebarView: View {
                     }
             )
 
-            Spacer(minLength: 8)
-            Button { showFavorites = true } label: {
+            Button {
+                showFavorites = true
+            } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "heart.fill").font(.system(size: 18, weight: .medium))
                     Text(AoiStrings.value("favorites")).font(.system(size: 9, weight: .medium))
                 }
-                .foregroundStyle(AppSettings.shared.accentTint)
-                .frame(width: 56, height: 52)
+                .foregroundStyle(.secondary)
+                .frame(width: sidebarWidth, height: 50)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 5)
         }
-        .frame(width: 64)
-        .frame(maxHeight: .infinity)
-        .padding(.vertical, 7)
-        .aoiGlass(radius: 26, interactive: true)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 8)
+        .frame(width: sidebarWidth + 14)
+        // Intrinsic height only: the glass rail wraps five tabs and Favorites.
+        // It must never expand to the full height of the screen.
+        .aoiGlass(radius: 25, interactive: false)
     }
-}
 
-private struct SidebarDropletShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let radius = rect.height * 0.42
-        let middle = rect.midY
-        var path = Path()
-        path.move(to: CGPoint(x: radius, y: 0.5))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX - radius, y: 0.5), control: CGPoint(x: rect.midX, y: -1))
-        path.addCurve(
-            to: CGPoint(x: rect.maxX, y: middle - 8),
-            control1: CGPoint(x: rect.maxX - 1, y: 2),
-            control2: CGPoint(x: rect.maxX, y: middle - 24)
-        )
-        path.addQuadCurve(to: CGPoint(x: rect.maxX + 2, y: middle + 1), control: CGPoint(x: rect.maxX + 4, y: middle - 2))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: middle + 9), control: CGPoint(x: rect.maxX + 4, y: middle + 5))
-        path.addCurve(
-            to: CGPoint(x: rect.maxX - radius, y: rect.maxY - 0.5),
-            control1: CGPoint(x: rect.maxX, y: middle + 25),
-            control2: CGPoint(x: rect.maxX - 1, y: rect.maxY - 2)
-        )
-        path.addQuadCurve(to: CGPoint(x: radius, y: rect.maxY - 0.5), control: CGPoint(x: rect.midX, y: rect.maxY + 1))
-        path.addCurve(
-            to: CGPoint(x: radius, y: 0.5),
-            control1: CGPoint(x: 0, y: rect.maxY - 1),
-            control2: CGPoint(x: 0, y: 1)
-        )
-        path.closeSubpath()
-        return path
+    private func clampedOffset(_ value: CGFloat) -> CGFloat {
+        min(max(value, 0), maximumIndicatorOffset)
+    }
+
+    private func index(for y: CGFloat) -> Int {
+        let raw = Int(((y - itemHeight / 2) / itemStride).rounded())
+        return min(max(raw, 0), AppTab.allCases.count - 1)
     }
 }
 
