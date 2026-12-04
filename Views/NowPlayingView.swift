@@ -11,12 +11,14 @@ struct NowPlayingView: View {
     @State private var showShare = false
     @State private var lyrics: [LyricsLine] = []
     @State private var lyricsLoading = false
-    @State private var lyricsError: String?
     @State private var coverTint = AppSettings.shared.accentTint
     private var item: MusicItem? { player.currentItem }
 
     var body: some View {
         ZStack {
+            // Opaque base layer prevents the underlying tab (especially
+            // Settings text) from bleeding through the full-screen player.
+            Color(uiColor: .systemBackground).ignoresSafeArea()
             nowPlayingBackdrop
             if let item {
                 VStack(spacing: 0) {
@@ -46,7 +48,7 @@ struct NowPlayingView: View {
                 Group {
                     if lyricsLoading { ProgressView() }
                     else if lyrics.isEmpty {
-                        ContentUnavailableView(AoiStrings.value("noLyrics"), systemImage: "text.quote", description: Text(lyricsError ?? AoiStrings.value("lyricsUnavailable")))
+                        ContentUnavailableView(AoiStrings.value("noLyrics"), systemImage: "text.quote")
                     } else {
                         LyricsView(lines: lyrics, currentTime: player.progress)
                     }
@@ -267,7 +269,13 @@ struct NowPlayingView: View {
     private var extras: some View {
         HStack(spacing: 16) {
             Button { showQueue = true } label: { Label(AoiStrings.value("queue"), systemImage: "list.bullet") }
-            Button { Task { await loadLyrics() }; showLyrics = true } label: { Label(AoiStrings.value("lyrics"), systemImage: "quote.bubble") }
+            Button {
+                lyricsLoading = true
+                showLyrics = true
+                Task { await loadLyrics() }
+            } label: {
+                Label(AoiStrings.value("lyrics"), systemImage: "quote.bubble")
+            }
             AirPlayRouteView().frame(width: 30, height: 32)
             VolumeControlView().frame(width: 80, height: 32)
         }
@@ -295,10 +303,13 @@ struct NowPlayingView: View {
     private func loadLyrics() async {
         guard let item else { return }
         lyricsLoading = true
-        lyricsError = nil
         defer { lyricsLoading = false }
-        do { lyrics = try await APIClient.shared.lyrics(for: item, storefront: player.storefront) }
-        catch { lyrics = []; lyricsError = error.localizedDescription }
+        do {
+            lyrics = try await APIClient.shared.lyrics(for: item, storefront: player.storefront)
+        } catch {
+            lyrics = []
+            EngineBridge.shared.appendLog("lyrics unavailable: \(error.localizedDescription)")
+        }
     }
 
     private func time(_ value: Double) -> String {
