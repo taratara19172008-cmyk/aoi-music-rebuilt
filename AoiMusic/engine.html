@@ -71,6 +71,7 @@
     lastProgressAt: 0,
     heartbeatTimer: null,
     previewTimer: null,
+    progressTimer: null,
     nativeFetch: window.fetch.bind(window),
     nativeXHROpen: XMLHttpRequest.prototype.open,
     nativeXHRSend: XMLHttpRequest.prototype.send,
@@ -267,14 +268,42 @@
     const seconds = Number(item?.attributes?.duration || item?.duration || 0);
     return Number.isFinite(seconds) ? seconds : 0;
   };
+  // MusicKit JS exposes playback time and duration on the MusicKit.Player
+  // instance (music.player). Retain that documented path and accept an
+  // instance-level fallback for compatible builds. Reject NaN/Infinity rather
+  // than silently poisoning the Swift progress model.
+  const firstFiniteNumber = values => {
+    for (const raw of values) {
+      if (raw === null || raw === undefined || raw === '') continue;
+      const value = Number(raw);
+      if (Number.isFinite(value) && value >= 0) return value;
+    }
+    return 0;
+  };
   const assetDuration = () => {
-    const p = state.music?.player;
-    const value = Number(p?.currentPlaybackDuration || p?.currentPlaybackTime?.duration || 0);
-    return Number.isFinite(value) ? value : 0;
+    const values = [
+      state.music?.player?.currentPlaybackDuration,
+      state.music?.currentPlaybackDuration
+    ];
+    for (const raw of values) {
+      if (raw === null || raw === undefined || raw === '') continue;
+      const value = Number(raw);
+      if (Number.isFinite(value) && value > 0) return value;
+    }
+    return 0;
   };
   const playbackTime = () => {
-    const value = Number(state.music?.player?.currentPlaybackTime || 0);
-    return Number.isFinite(value) ? value : 0;
+    const playerTime = Number(state.music?.player?.currentPlaybackTime);
+    const instanceTime = Number(state.music?.currentPlaybackTime);
+    const playerValid = Number.isFinite(playerTime) && playerTime >= 0;
+    const instanceValid = Number.isFinite(instanceTime) && instanceTime >= 0;
+    // Prefer the documented Player value when it is advancing. If that getter
+    // is present but stuck at its initial zero in a compatible build, fall
+    // back to an instance-level value rather than freezing the UI at 0:00.
+    if (playerValid && playerTime > 0) return playerTime;
+    if (instanceValid && instanceTime > 0) return instanceTime;
+    if (playerValid) return playerTime;
+    return instanceValid ? instanceTime : 0;
   };
 
   const queueIndex = () => {
@@ -700,8 +729,8 @@
     void rebuildCurrentQueueForPreview(id);
   };
 
-  const sendProgress = () => {
-    if (!state.ready) return;
+  const sendProgress = (allowPreviewObservation = true) => {
+    if (!state.ready || !state.music) return;
     const item = currentItem();
     const exp = catalogDuration(item);
     const asset = assetDuration();
@@ -709,7 +738,24 @@
     const duration = asset || exp;
     state.lastProgressAt = Date.now();
     send('progress', { currentTime, duration, assetDuration: asset, catalogDuration: exp });
-    previewHealTick();
+    // The 500ms fallback poll is strictly read-only. Preview recovery remains
+    // attached only to the existing event/preview tick path and is never
+    // triggered by the new progress fallback timer.
+    if (allowPreviewObservation) previewHealTick();
+  };
+
+  const installProgressPolling = () => {
+    if (state.progressTimer) clearInterval(state.progressTimer);
+    state.progressTimer = setInterval(() => {
+      if (!state.ready || !state.music) return;
+      const player = state.music.player;
+      const stateValue = player?.playbackState;
+      const playing = player?.isPlaying === true
+        || Number(stateValue) === 2
+        || String(stateValue || '').toLowerCase() === 'playing';
+      if (playing) sendProgress(false);
+    }, 500);
+    log('read-only playback progress polling installed interval=500ms');
   };
 
   const installEvents = () => {
@@ -718,10 +764,15 @@
     const events = window.MusicKit?.Events || {};
     const bind = (name, callback) => {
       const key = events[name] || name;
-      try { state.music.addEventListener(key, callback); }
-      catch (error) { log(`event listener install failed ${name}: ${error?.message || error}`); }
+      try {
+        if (typeof state.music.addEventListener !== 'function') throw new Error('MusicKit instance has no addEventListener');
+        state.music.addEventListener(key, callback);
+        log(`event listener installed name=${name} key=${String(key)}`);
+      } catch (error) {
+        log(`event listener install failed name=${name} key=${String(key)}: ${error?.message || error}`);
+      }
     };
-    bind('playbackTimeDidChange', sendProgress);
+    bind('playbackTimeDidChange', () => sendProgress());
     bind('playbackStateDidChange', () => { sendState(); sendProgress(); });
     bind('nowPlayingItemDidChange', () => { sendItem(currentItem()); void topUpQueue(); });
     bind('queueItemsDidChange', () => { sendState(); void topUpQueue(); });
@@ -794,11 +845,13 @@
 
           clearInterval(state.heartbeatTimer);
           clearInterval(state.previewTimer);
+          clearInterval(state.progressTimer);
           state.heartbeatTimer = setInterval(() => {
             log(`heartbeat ready=${state.ready} authorized=${!!state.music?.isAuthorized} visible=${state.foreground} epoch=${state.foregroundEpoch}`);
             authSnapshot('heartbeat');
           }, HEARTBEAT_MS);
           state.previewTimer = setInterval(previewHealTick, PREVIEW_TICK_MS);
+          installProgressPolling();
           log(`MusicKit ready storefront=${state.storefront}`);
           return instance;
         } catch (error) {

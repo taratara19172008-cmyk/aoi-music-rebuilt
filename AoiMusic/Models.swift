@@ -31,20 +31,24 @@ struct MusicResourceDTO: Decodable {
     let type: String
     let href: String?
     let attributes: MusicAttributesDTO?
-
     func item() -> MusicItem {
-        let a = attributes
-        let art = a?.artwork?.url.flatMap { raw -> URL? in
-            URL(string: raw.replacingOccurrences(of: "{w}", with: "600")
-                .replacingOccurrences(of: "{h}", with: "600")
-                .replacingOccurrences(of: "{f}", with: "jpg"))
+        let attributes = attributes
+        let artwork = attributes?.artwork?.url.flatMap { raw -> URL? in
+            URL(string: raw.replacingOccurrences(of: "{w}", with: "600").replacingOccurrences(of: "{h}", with: "600").replacingOccurrences(of: "{f}", with: "jpg"))
         }
-        let video = a?.editorialVideo?.motionArtwork?.sources?.first?.src.flatMap(URL.init(string:))
-        return MusicItem(id: id, type: type, title: a?.name ?? a?.title ?? "未知项目",
-                         artistName: a?.artistName ?? "", albumName: a?.albumName ?? "",
-                         artworkURL: art, durationMillis: a?.durationInMillis,
-                         url: a?.url.flatMap(URL.init(string:)), isrc: a?.isrc,
-                         editorialVideoURL: video)
+        let video = attributes?.editorialVideo?.motionArtwork?.sources?.first?.src.flatMap(URL.init(string:))
+        return MusicItem(
+            id: id,
+            type: type,
+            title: attributes?.name ?? attributes?.title ?? "未知项目",
+            artistName: attributes?.artistName ?? "",
+            albumName: attributes?.albumName ?? "",
+            artworkURL: artwork,
+            durationMillis: attributes?.durationInMillis,
+            url: attributes?.url.flatMap(URL.init(string:)),
+            isrc: attributes?.isrc,
+            editorialVideoURL: video
+        )
     }
 }
 
@@ -85,6 +89,13 @@ struct AIRecommendation: Codable, Identifiable, Hashable {
     var item: MusicItem
     var reason: String = ""
 }
+
+struct MusicRecommendationGroup: Identifiable, Hashable, Sendable {
+    var id: String
+    var title: String
+    var reason: String?
+    var items: [MusicItem]
+}
 struct EngineMessage: Identifiable, Equatable {
     var id = UUID()
     var type: String
@@ -96,36 +107,34 @@ struct AnyCodable: Codable, Equatable {
     let value: Any
     init(_ value: Any) { self.value = value }
     init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if c.decodeNil() { value = NSNull() }
-        else if let v = try? c.decode(Bool.self) { value = v }
-        else if let v = try? c.decode(Int.self) { value = v }
-        else if let v = try? c.decode(Double.self) { value = v }
-        else if let v = try? c.decode(String.self) { value = v }
-        else if let v = try? c.decode([String: AnyCodable].self) { value = v }
-        else if let v = try? c.decode([AnyCodable].self) { value = v }
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() { value = NSNull() }
+        else if let decoded = try? container.decode(Bool.self) { value = decoded }
+        else if let decoded = try? container.decode(Int.self) { value = decoded }
+        else if let decoded = try? container.decode(Double.self) { value = decoded }
+        else if let decoded = try? container.decode(String.self) { value = decoded }
+        else if let decoded = try? container.decode([String: AnyCodable].self) { value = decoded }
+        else if let decoded = try? container.decode([AnyCodable].self) { value = decoded }
         else { value = NSNull() }
     }
     func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
+        var container = encoder.singleValueContainer()
         switch value {
-        case is NSNull: try c.encodeNil()
-        case let v as Bool: try c.encode(v)
-        case let v as Int: try c.encode(v)
-        case let v as Double: try c.encode(v)
-        case let v as String: try c.encode(v)
-        case let v as [String: AnyCodable]: try c.encode(v)
-        case let v as [AnyCodable]: try c.encode(v)
-        default: try c.encodeNil()
+        case is NSNull: try container.encodeNil()
+        case let value as Bool: try container.encode(value)
+        case let value as Int: try container.encode(value)
+        case let value as Double: try container.encode(value)
+        case let value as String: try container.encode(value)
+        case let value as [String: AnyCodable]: try container.encode(value)
+        case let value as [AnyCodable]: try container.encode(value)
+        default: try container.encodeNil()
         }
     }
     var stringValue: String? { value as? String }
     var intValue: Int? { value as? Int }
     var doubleValue: Double? { value as? Double }
     var boolValue: Bool? { value as? Bool }
-    static func == (lhs: AnyCodable, rhs: AnyCodable) -> Bool {
-        String(describing: lhs.value) == String(describing: rhs.value)
-    }
+    static func == (lhs: AnyCodable, rhs: AnyCodable) -> Bool { String(describing: lhs.value) == String(describing: rhs.value) }
 }
 
 enum LibrarySection: String, CaseIterable, Identifiable {
