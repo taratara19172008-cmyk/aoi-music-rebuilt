@@ -18,18 +18,12 @@
 
 /*
  * AoiMusic Engine 109.21
- * Reimplemented from the functional contract. This page is deliberately not
- * interactive: SwiftUI owns presentation, MusicKit JS owns playback/queue
- * recovery. There is one operation chain and one queue-mutation mutex.
+ * Playback invariants retained: ID-only setQueue, serialized op chain,
+ * mutually-exclusive queue mutation, one preview repair, fail-closed recovery.
  */
 (() => {
   const ENGINE_VERSION = '109.21';
-  const CONFIG = Object.assign({
-    developerToken: '',
-    relayBase: '',
-    storefront: 'cn',
-    relayEnabled: true
-  }, window.AOI_CONFIG || {});
+  const CONFIG = Object.assign({ developerToken: '', relayBase: '', storefront: 'cn', relayEnabled: true }, window.AOI_CONFIG || {});
   const HEAD_WINDOW = 1;
   const COMPLETION_GAP_MS = 300;
   const APPLE_API_ORIGIN = 'https://api.music.apple.com';
@@ -44,6 +38,11 @@
     initializing: false,
     initPromise: null,
     initAttempts: 0,
+    configurePromise: null,
+    configureResolved: false,
+    configureResult: null,
+    initStage: 'idle',
+    initDetail: '',
     listenersInstalled: false,
     isAuthorized: false,
     storefront: CONFIG.storefront || 'cn',
@@ -75,20 +74,14 @@
     nativeFetch: window.fetch.bind(window),
     nativeXHROpen: XMLHttpRequest.prototype.open,
     nativeXHRSend: XMLHttpRequest.prototype.send,
-    lastError: null
+    lastError: null,
+    authorizationInFlight: false
   };
 
   const send = (type, payload = {}) => {
     try {
-      window.webkit?.messageHandlers?.aoi?.postMessage({
-        generation: window.__aoiBridgeGeneration || '',
-        type,
-        version: ENGINE_VERSION,
-        ...payload
-      });
-    } catch (error) {
-      console.error('[AoiMusic] bridge post failed', type, error);
-    }
+      window.webkit?.messageHandlers?.aoi?.postMessage({ generation: window.__aoiBridgeGeneration || '', type, version: ENGINE_VERSION, ...payload });
+    } catch (error) { console.error('[AoiMusic] bridge post failed', type, error); }
   };
 
   const log = (message, extra = {}) => {
@@ -97,7 +90,67 @@
     send('log', { message: line, ...extra });
   };
 
+  const reportInit = (stage, detail = '') => {
+    state.initStage = stage;
+    state.initDetail = String(detail || '');
+    log(`init stage=${stage}${state.initDetail ? ` detail=${state.initDetail}` : ''}`);
+    send('initStatus', { stage, detail: state.initDetail, attempt: state.initAttempts, ready: state.ready });
+  };
+
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  const withTimeout = (promise, timeoutMs, label) => {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+    });
+    return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer));
+  };
+
+  const waitForMusicKitScript = async timeoutMs => {
+    if (window.MusicKit && typeof window.MusicKit.configure === 'function') return window.MusicKit;
+    await new Promise((resolve, reject) => {
+      let finished = false;
+      const cleanup = () => {
+        document.removeEventListener('musickitloaded', onLoaded);
+        clearTimeout(timer);
+      };
+      const finish = error => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        error ? reject(error) : resolve();
+      };
+      const onLoaded = () => finish();
+      const timer = setTimeout(() => finish(new Error(`MusicKit script load timed out after ${timeoutMs}ms`)), timeoutMs);
+      document.addEventListener('musickitloaded', onLoaded, { once: true });
+      // Covers the race where the loaded event arrives during registration.
+      if (window.MusicKit && typeof window.MusicKit.configure === 'function') finish();
+    });
+    if (!window.MusicKit || typeof window.MusicKit.configure !== 'function') throw new Error('musickitloaded fired but MusicKit.configure is unavailable');
+    return window.MusicKit;
+  };
+
+  // configure() is not cancellable. When it times out, keep and observe the
+  // same in-flight Promise rather than starting overlapping configure calls.
+  // If it eventually resolves, later attempts reuse that result; if it rejects,
+  // the next retry may issue a fresh configure call.
+  const configureMusicKit = async (musicKit, config) => {
+    if (state.configureResolved) return state.configureResult;
+    if (!state.configurePromise) {
+      const pending = Promise.resolve().then(() => musicKit.configure(config));
+      state.configurePromise = pending.then(result => {
+        state.configureResolved = true;
+        state.configureResult = result;
+        state.configurePromise = null;
+        return result;
+      }, error => {
+        state.configurePromise = null;
+        throw error;
+      });
+    }
+    return await withTimeout(state.configurePromise, 12000, 'MusicKit.configure');
+  };
 
   const hostOf = input => {
     try { return new URL(input, location.href).hostname.toLowerCase(); }
@@ -108,9 +161,7 @@
     try {
       const saved = localStorage.getItem(RELAY_STORAGE_KEY);
       return saved === null ? CONFIG.relayEnabled !== false : saved !== '0';
-    } catch (_) {
-      return CONFIG.relayEnabled !== false;
-    }
+    } catch (_) { return CONFIG.relayEnabled !== false; }
   };
 
   const isRelayEligible = url => {
@@ -118,40 +169,25 @@
     return host.endsWith('.music.apple.com') && host !== 'js-cdn.music.apple.com';
   };
 
-  // The relay service is a transparent Vercel URL-forwarder. Its server side
-  // is responsible for rewriting Origin and Referer; the client never forges
-  // those protected headers.
   const rewriteURL = input => {
     const raw = typeof input === 'string' ? input : input?.url || String(input);
-    if (!relayIsEnabled() || !CONFIG.relayBase || !isRelayEligible(raw)) {
-      return { url: raw, via: 'direct', host: hostOf(raw) };
-    }
+    if (!relayIsEnabled() || !CONFIG.relayBase || !isRelayEligible(raw)) return { url: raw, via: 'direct', host: hostOf(raw) };
     try {
       const base = CONFIG.relayBase.replace(/\/$/, '');
       const target = new URL(raw, location.href);
-      const relayed = `${base}?target=${encodeURIComponent(target.href)}`;
-      return { url: relayed, via: 'relay', host: target.hostname };
-    } catch (_) {
-      return { url: raw, via: 'direct', host: hostOf(raw) };
-    }
+      return { url: `${base}?target=${encodeURIComponent(target.href)}`, via: 'relay', host: target.hostname };
+    } catch (_) { return { url: raw, via: 'direct', host: hostOf(raw) }; }
   };
 
   const installNetworkDiagnostics = () => {
     if (window.__aoiNetworkWrapped) return;
     window.__aoiNetworkWrapped = true;
-
     window.fetch = async function(input, init) {
       const original = typeof input === 'string' ? input : input?.url || String(input);
       const route = rewriteURL(original);
       const started = performance.now();
       let nextInput = input;
-      if (route.url !== original) {
-        if (input instanceof Request) {
-          nextInput = new Request(route.url, input);
-        } else {
-          nextInput = route.url;
-        }
-      }
+      if (route.url !== original) nextInput = input instanceof Request ? new Request(route.url, input) : route.url;
       try {
         const response = await state.nativeFetch(nextInput, init);
         log(`network fetch ${route.via} ${route.host} ${Math.round(performance.now()-started)}ms ${response.status}`);
@@ -161,47 +197,37 @@
         throw error;
       }
     };
-
     XMLHttpRequest.prototype.open = function(method, url, ...rest) {
       const route = rewriteURL(url);
       this.__aoiRoute = route;
       this.__aoiStarted = 0;
       return state.nativeXHROpen.call(this, method, route.url, ...rest);
     };
-
     XMLHttpRequest.prototype.send = function(...args) {
       const xhr = this;
       const route = xhr.__aoiRoute || { via: 'direct', host: '' };
       xhr.__aoiStarted = performance.now();
       if (!xhr.__aoiLogInstalled) {
         xhr.__aoiLogInstalled = true;
-        xhr.addEventListener('loadend', () => {
-          log(`network xhr ${route.via} ${route.host} ${Math.round(performance.now()-(xhr.__aoiStarted||performance.now()))}ms ${xhr.status}`);
-        });
-        xhr.addEventListener('error', () => {
-          log(`network xhr ${route.via} ${route.host} failed`);
-        });
+        xhr.addEventListener('loadend', () => log(`network xhr ${route.via} ${route.host} ${Math.round(performance.now()-(xhr.__aoiStarted||performance.now()))}ms ${xhr.status}`));
+        xhr.addEventListener('error', () => log(`network xhr ${route.via} ${route.host} failed`));
       }
       return state.nativeXHRSend.apply(xhr, args);
     };
   };
 
   const authSnapshot = label => {
-    if (!state.music) {
-      log(`auth[${label}] music instance unavailable`);
-      return;
-    }
+    if (!state.music) { log(`auth[${label}] music instance unavailable`); return; }
     const authorized = !!state.music.isAuthorized;
     const token = state.music.musicUserToken || null;
     const store = state.music.storefrontId || state.music.storefront || state.storefront || 'cn';
-    const mut = !!token;
-    const signature = `${authorized}|${store}|${mut}`;
+    const signature = `${authorized}|${store}|${!!token}`;
     state.isAuthorized = authorized;
     state.musicUserToken = token;
     state.storefront = String(store || 'cn');
     if (signature !== state.lastAuthSignature || label === 'configure' || label === 'authorize' || label === 'unauthorize') {
       state.lastAuthSignature = signature;
-      log(`auth[${label}] isAuthorized=${authorized} storefront=${state.storefront} mut=${mut}`);
+      log(`auth[${label}] isAuthorized=${authorized} storefront=${state.storefront} mut=${!!token}`);
       sendAuth();
     }
   };
@@ -214,27 +240,18 @@
     state.isAuthorized = authorized;
     state.storefront = String(store || 'cn');
     state.musicUserToken = token;
-    send('auth', {
-      isAuthorized: authorized,
-      storefront: state.storefront,
-      mut: !!token,
-      musicUserToken: token
-    });
+    send('auth', { isAuthorized: authorized, storefront: state.storefront, mut: !!token, musicUserToken: token });
   };
 
   const op = task => {
     const run = state.opChain.then(task, task);
-    state.opChain = run.catch(error => {
-      log(`op chain recovered after error: ${error?.message || error}`);
-    });
+    state.opChain = run.catch(error => { log(`op chain recovered after error: ${error?.message || error}`); });
     return run;
   };
 
   const mutate = task => {
     const run = state.mutationChain.then(task, task);
-    state.mutationChain = run.then(() => undefined, error => {
-      log(`mutation lock recovered after error: ${error?.message || error}`);
-    });
+    state.mutationChain = run.then(() => undefined, error => { log(`mutation lock recovered after error: ${error?.message || error}`); });
     return run;
   };
 
@@ -304,16 +321,10 @@
     if (!id) return;
     const changed = state.lastItemId !== id;
     state.lastItemId = id;
-    if (changed) {
-      state.previewCandidate = null;
-      state.healAwaiting = null;
-    }
+    if (changed) { state.previewCandidate = null; state.healAwaiting = null; }
     const attrs = item.attributes || {};
     const artwork = attrs.artwork?.url || item.artwork?.url || '';
-    const artworkURL = artwork
-      .replace('{w}', '1200')
-      .replace('{h}', '1200')
-      .replace('{f}', 'jpg');
+    const artworkURL = artwork.replace('{w}', '1200').replace('{h}', '1200').replace('{f}', 'jpg');
     send('item', {
       id,
       title: attrs.name || item.title || '',
@@ -328,18 +339,8 @@
 
   const observePending = (promise, label, thresholdMs) => {
     let settled = false;
-    const timer = setTimeout(() => {
-      if (!settled) log(`${label} still pending after ${thresholdMs}ms (observation only)`);
-    }, thresholdMs);
-    return Promise.resolve(promise).then(value => {
-      settled = true;
-      clearTimeout(timer);
-      return value;
-    }, error => {
-      settled = true;
-      clearTimeout(timer);
-      throw error;
-    });
+    const timer = setTimeout(() => { if (!settled) log(`${label} still pending after ${thresholdMs}ms (observation only)`); }, thresholdMs);
+    return Promise.resolve(promise).then(value => { settled = true; clearTimeout(timer); return value; }, error => { settled = true; clearTimeout(timer); throw error; });
   };
 
   const setQueueID = async ids => {
@@ -351,9 +352,7 @@
       const pending = state.music.setQueue({ songs: ids, startPlaying: true });
       await observePending(pending, 'setQueue', 20000);
       log(`setQueue settled ${(performance.now() - started).toFixed(0)}ms ids=${ids.length}`);
-    } finally {
-      state.setQueueInFlight = Math.max(0, state.setQueueInFlight - 1);
-    }
+    } finally { state.setQueueInFlight = Math.max(0, state.setQueueInFlight - 1); }
   };
 
   const resolveCatalogSongs = async ids => {
@@ -379,8 +378,6 @@
       await setQueueID([target]);
       return [target];
     } catch (firstError) {
-      // The target is never silently substituted. Only non-target ids may be
-      // discarded; resolve the tail to establish which IDs are valid.
       log(`setQueue target rejected; attempting catalog validation: ${firstError?.message || firstError}`);
       const tail = candidates.filter(id => id !== target);
       if (tail.length) {
@@ -389,9 +386,7 @@
           const validIds = new Set(valid.map(mediaId));
           const filtered = tail.filter(id => validIds.has(id));
           log(`setQueue dropped ${tail.length - filtered.length} unresolved non-target ids`);
-        } catch (validationError) {
-          log(`tail validation failed: ${validationError?.message || validationError}`);
-        }
+        } catch (validationError) { log(`tail validation failed: ${validationError?.message || validationError}`); }
       }
       throw firstError;
     }
@@ -400,26 +395,17 @@
   const playLaterResolvedBatch = async ids => {
     if (!ids.length) return;
     let resources;
-    try {
-      resources = await resolveCatalogSongs(ids);
-    } catch (error) {
-      log(`playLater catalog batch failed: ${error?.message || error}`);
-      return;
-    }
+    try { resources = await resolveCatalogSongs(ids); }
+    catch (error) { log(`playLater catalog batch failed: ${error?.message || error}`); return; }
     const map = new Map(resources.map(item => [mediaId(item), item]));
     for (const id of ids) {
       const resource = map.get(id);
-      if (!resource) {
-        log(`playLater skipped unresolved non-target id=${id}`);
-        continue;
-      }
+      if (!resource) { log(`playLater skipped unresolved non-target id=${id}`); continue; }
       try {
         // MusicKit JS v3 playLater accepts a resolved MediaItem.
         await state.music.playLater(resource);
         await sleep(COMPLETION_GAP_MS);
-      } catch (error) {
-        log(`playLater failed id=${id}: ${error?.message || error}`);
-      }
+      } catch (error) { log(`playLater failed id=${id}: ${error?.message || error}`); }
     }
   };
 
@@ -431,9 +417,7 @@
         const batch = state.pendingTail.splice(0, MAX_PLAY_LATER_BATCH);
         await mutate(() => playLaterResolvedBatch(batch));
       }
-    } finally {
-      state.tailFillScheduled = false;
-    }
+    } finally { state.tailFillScheduled = false; }
   };
 
   const queueSignature = ids => ids.join('|');
@@ -464,11 +448,7 @@
       state.healAttempted.clear();
       state.healAwaiting = null;
       state.previewCandidate = null;
-
-      await mutate(async () => {
-        await setQueueDroppingBad(ordered.slice(0, HEAD_WINDOW), first);
-      });
-
+      await mutate(async () => { await setQueueDroppingBad(ordered.slice(0, HEAD_WINDOW), first); });
       sendState();
       void topUpQueue();
       return true;
@@ -485,28 +465,15 @@
       state.activeStationId = stationId;
       state.healAwaiting = null;
       state.previewCandidate = null;
-
       const started = performance.now();
       let settledWithin15s = false;
-      const stationPromise = Promise.resolve(
-        state.music.setQueue({ station: stationId, startPlaying: false })
-      );
-      const winner = await Promise.race([
-        stationPromise.then(value => ({ settled: true, value })),
-        sleep(15000).then(() => ({ settled: false }))
-      ]);
-      if (winner.settled) {
-        settledWithin15s = true;
-      } else {
-        log(`playStation setQueue still pending after 15000ms station=${stationId}; play() suppressed`);
-      }
-      // Keep the mutation lock until the actual setQueue promise settles.
+      const stationPromise = Promise.resolve(state.music.setQueue({ station: stationId, startPlaying: false }));
+      const winner = await Promise.race([stationPromise.then(value => ({ settled: true, value })), sleep(15000).then(() => ({ settled: false }))]);
+      if (winner.settled) settledWithin15s = true;
+      else log(`playStation setQueue still pending after 15000ms station=${stationId}; play() suppressed`);
       await stationPromise;
       const elapsed = performance.now() - started;
-      if (!settledWithin15s || elapsed > 15000) {
-        log(`playStation queue settled after ${elapsed.toFixed(0)}ms; no play() call`);
-        return false;
-      }
+      if (!settledWithin15s || elapsed > 15000) { log(`playStation queue settled after ${elapsed.toFixed(0)}ms; no play() call`); return false; }
       await state.music.play();
       log(`playStation started in ${elapsed.toFixed(0)}ms`);
       sendState();
@@ -514,25 +481,13 @@
     }));
   };
 
-  const play = async () => op(async () => {
-    if (!state.music || !state.ready) return false;
-    await state.music.play();
-    sendState();
-    return true;
-  });
-
-  const pause = async () => op(async () => {
-    if (!state.music || !state.ready) return false;
-    await state.music.pause();
-    sendState();
-    return true;
-  });
+  const play = async () => op(async () => { if (!state.music || !state.ready) return false; await state.music.play(); sendState(); return true; });
+  const pause = async () => op(async () => { if (!state.music || !state.ready) return false; await state.music.pause(); sendState(); return true; });
 
   const next = async () => op(async () => {
     if (!state.music || !state.ready) return false;
-    if (typeof state.music.skipToNextItem === 'function') {
-      await state.music.skipToNextItem();
-    } else if (state.appQueueIds.length > 1) {
+    if (typeof state.music.skipToNextItem === 'function') await state.music.skipToNextItem();
+    else if (state.appQueueIds.length > 1) {
       await mutate(async () => {
         const rotated = state.appQueueIds.slice(1).concat(state.appQueueIds[0]);
         state.appQueueIds = rotated;
@@ -548,11 +503,9 @@
 
   const prev = async () => op(async () => {
     if (!state.music || !state.ready) return false;
-    if (playbackTime() > 3 && typeof state.music.seekToTime === 'function') {
-      await state.music.seekToTime(0);
-    } else if (typeof state.music.skipToPreviousItem === 'function') {
-      await state.music.skipToPreviousItem();
-    } else if (state.appQueueIds.length > 1) {
+    if (playbackTime() > 3 && typeof state.music.seekToTime === 'function') await state.music.seekToTime(0);
+    else if (typeof state.music.skipToPreviousItem === 'function') await state.music.skipToPreviousItem();
+    else if (state.appQueueIds.length > 1) {
       const last = state.appQueueIds[state.appQueueIds.length - 1];
       await mutate(async () => {
         state.appQueueIds = [last, ...state.appQueueIds.slice(0, -1)];
@@ -568,66 +521,70 @@
 
   const seek = async seconds => op(async () => {
     const target = Math.max(0, Number(seconds) || 0);
-    if (typeof state.music?.seekToTime === 'function') {
-      await state.music.seekToTime(target);
-    } else if (typeof state.music?.player?.seekToTime === 'function') {
-      await state.music.player.seekToTime(target);
-    }
+    if (typeof state.music?.seekToTime === 'function') await state.music.seekToTime(target);
+    else if (typeof state.music?.player?.seekToTime === 'function') await state.music.player.seekToTime(target);
     sendProgress();
   });
 
-  const jumpTo = async index => {
-    return op(async () => mutate(async () => {
-      if (!state.appQueueIds.length) return false;
-      const safe = Math.max(0, Math.min(Number(index) || 0, state.appQueueIds.length - 1));
-      const selected = state.appQueueIds[safe];
-      const rotated = state.appQueueIds.slice(safe).concat(state.appQueueIds.slice(0, safe));
-      state.appQueueIds = rotated;
-      state.queueOffset = (state.queueOffset + safe) % rotated.length;
-      state.pendingTail = rotated.slice(1);
-      state.healAwaiting = null;
-      state.previewCandidate = null;
-      await setQueueDroppingBad(rotated, selected);
-      void topUpQueue();
-      sendState();
-      return true;
-    }));
-  };
+  const jumpTo = async index => op(async () => mutate(async () => {
+    if (!state.appQueueIds.length) return false;
+    const safe = Math.max(0, Math.min(Number(index) || 0, state.appQueueIds.length - 1));
+    const selected = state.appQueueIds[safe];
+    const rotated = state.appQueueIds.slice(safe).concat(state.appQueueIds.slice(0, safe));
+    state.appQueueIds = rotated;
+    state.queueOffset = (state.queueOffset + safe) % rotated.length;
+    state.pendingTail = rotated.slice(1);
+    state.healAwaiting = null;
+    state.previewCandidate = null;
+    await setQueueDroppingBad(rotated, selected);
+    void topUpQueue();
+    sendState();
+    return true;
+  }));
 
   const setRepeat = appMode => op(async () => {
     const app = Math.max(0, Math.min(2, Number(appMode) || 0));
-    // App: 0=off, 1=all, 2=one. MusicKit: 0=none, 1=one, 2=all.
     const musicKitMode = app === 0 ? 0 : app === 1 ? 2 : 1;
     state.music.repeatMode = musicKitMode;
     sendState();
   });
-
-  const setShuffle = enabled => op(async () => {
-    state.music.shuffleMode = enabled ? 1 : 0;
-    sendState();
-  });
-
+  const setShuffle = enabled => op(async () => { state.music.shuffleMode = enabled ? 1 : 0; sendState(); });
   const setRelayEnabled = enabled => {
-    try { localStorage.setItem(RELAY_STORAGE_KEY, enabled ? '1' : '0'); }
-    catch (_) {}
+    try { localStorage.setItem(RELAY_STORAGE_KEY, enabled ? '1' : '0'); } catch (_) {}
     log(`relay preference changed enabled=${!!enabled}; applies to subsequent requests`);
   };
 
   const authState = () => {
-    if (!state.ready || !state.music) {
-      log('authState requested before engine ready; no false unauthorized state sent');
-      return;
-    }
+    if (!state.ready || !state.music) { log('authState requested before engine ready; requesting initialization'); void initMK(); return; }
     authSnapshot('authState');
   };
 
-  const authorize = () => op(async () => {
-    if (!state.ready || !state.music) throw new Error('MusicKit is not ready');
-    await state.music.authorize();
-    authSnapshot('authorize');
-    sendAuth();
-    return true;
-  });
+  const authorize = () => {
+    if (!state.ready || !state.music) {
+      return Promise.reject(new Error(`MusicKit not ready (stage=${state.initStage}; ${state.initDetail})`));
+    }
+    if (state.authorizationInFlight) return Promise.reject(new Error('Apple Music authorization is already in progress'));
+    state.authorizationInFlight = true;
+    const userActivation = navigator.userActivation?.isActive;
+    log(`authorize invoked synchronously ready=${state.ready} userActivation=${userActivation === undefined ? 'unknown' : userActivation}`);
+    let authorization;
+    try {
+      // Do not defer this call through the playback opChain. MusicKit may open
+      // an authorization window and needs the call to remain on the immediate
+      // native-button -> evaluateJavaScript invocation path.
+      authorization = state.music.authorize();
+    } catch (error) {
+      state.authorizationInFlight = false;
+      return Promise.reject(error);
+    }
+    return Promise.resolve(authorization).then(() => {
+      authSnapshot('authorize');
+      sendAuth();
+      return true;
+    }).finally(() => {
+      state.authorizationInFlight = false;
+    });
+  };
 
   const unauthorize = () => op(async () => {
     if (!state.ready || !state.music) return false;
@@ -638,53 +595,28 @@
   });
 
   const recoverAuth = () => op(async () => {
-    if (!state.ready || !state.music) return false;
-    if (state.music.isAuthorized) {
-      authSnapshot('recoverAuth-already-authorized');
-      return true;
-    }
+    if (!state.ready || !state.music) throw new Error('MusicKit is not ready; sign-in was not attempted');
+    if (state.music.isAuthorized) { authSnapshot('recoverAuth-already-authorized'); return true; }
     log('recoverAuth: truly unauthorized; starting webpage authorization in op chain');
     await state.music.authorize();
     authSnapshot('recoverAuth-authorized');
     return true;
   });
 
-  const healthCheck = nonce => {
-    send('pong', {
-      nonce: String(nonce || ''),
-      ready: !!state.ready,
-      authorized: !!state.music?.isAuthorized,
-      storefront: state.storefront
-    });
-  };
-
+  const healthCheck = nonce => send('pong', { nonce: String(nonce || ''), ready: !!state.ready, authorized: !!state.music?.isAuthorized, storefront: state.storefront });
   const foreground = active => {
-    // Native lifecycle notifications are advisory. Only visibilitychange is
-    // allowed to advance foregroundEpoch, and only on a real hidden->visible edge.
     const nativeActive = !!active;
     state.nativeForeground = nativeActive;
     const actuallyVisible = !document.hidden;
-    if (nativeActive && !actuallyVisible) {
-      log(`native foreground=true while document remains hidden; epoch unchanged (${state.foregroundEpoch})`);
-    }
+    if (nativeActive && !actuallyVisible) log(`native foreground=true while document remains hidden; epoch unchanged (${state.foregroundEpoch})`);
     if (!nativeActive) log(`native foreground=false epoch=${state.foregroundEpoch}`);
-    send('foreground', {
-      active: nativeActive && actuallyVisible,
-      epoch: state.foregroundEpoch
-    });
+    send('foreground', { active: nativeActive && actuallyVisible, epoch: state.foregroundEpoch });
     if (nativeActive && actuallyVisible) sendAuth();
   };
-
-  const notifyDOMDialog = (kind, detail) => {
-    send('domdialog', { kind, detail: String(detail || '') });
-  };
-
-  const blockAlert = (kind, detail) => {
-    send('jsdialog', { kind, detail: String(detail || '') });
-  };
+  const notifyDOMDialog = (kind, detail) => send('domdialog', { kind, detail: String(detail || '') });
+  const blockAlert = (kind, detail) => send('jsdialog', { kind, detail: String(detail || '') });
 
   const previewKey = id => `${state.foregroundEpoch}:${id}`;
-
   const failClosedPreview = async id => {
     try { await state.music.pause(); } catch (_) {}
     log(`preview blocked after one rebuild song=${id}`);
@@ -696,60 +628,40 @@
   const rebuildCurrentQueueForPreview = async id => {
     const key = previewKey(id);
     if (state.healScheduled.has(key) || state.healAttempted.has(key)) return;
-    state.healScheduled.add(key); // Must be set before enqueueing in op chain.
+    state.healScheduled.add(key);
     state.healAttempted.add(key);
-
     const capturedEpoch = state.foregroundEpoch;
     const capturedId = id;
     state.healInFlight = true;
-
     try {
       await op(async () => mutate(async () => {
         if (capturedEpoch !== state.foregroundEpoch || capturedId !== currentItemId()) {
           log(`preview heal stale task discarded song=${capturedId}`);
           return;
         }
-
-        const ids = state.appQueueIds.length
-          ? state.appQueueIds.slice()
-          : [capturedId];
+        const ids = state.appQueueIds.length ? state.appQueueIds.slice() : [capturedId];
         const index = ids.indexOf(capturedId);
-        const rotated = index > 0
-          ? ids.slice(index).concat(ids.slice(0, index))
-          : ids;
-
+        const rotated = index > 0 ? ids.slice(index).concat(ids.slice(0, index)) : ids;
         const started = Date.now();
         await setQueueDroppingBad(rotated, capturedId);
         state.appQueueIds = rotated;
         state.queueOffset = (state.queueOffset + Math.max(index, 0)) % Math.max(rotated.length, 1);
         state.pendingTail = rotated.slice(1);
         state.previewCandidate = null;
-        state.healAwaiting = {
-          id: capturedId,
-          epoch: capturedEpoch,
-          catalog: catalogDuration(currentItem()),
-          startedAt: started,
-          stablePreviewSince: 0,
-          badDuration: 0,
-          badDurationSince: 0,
-          zeroDurationSince: 0
-        };
+        state.healAwaiting = { id: capturedId, epoch: capturedEpoch, catalog: catalogDuration(currentItem()), startedAt: started, stablePreviewSince: 0, badDuration: 0, badDurationSince: 0, zeroDurationSince: 0 };
         log(`preview queue rebuilt once song=${capturedId} epoch=${capturedEpoch}`);
         void topUpQueue();
       }));
     } catch (error) {
       log(`preview rebuild failed song=${capturedId}: ${error?.message || error}`);
       await failClosedPreview(capturedId);
-    } finally {
-      state.healInFlight = false;
-    }
+    } finally { state.healInFlight = false; }
   };
 
   const previewHealTick = () => {
     if (!state.ready || !state.music || !state.foreground || !state.nativeForeground || document.hidden) return;
     if (state.setQueueInFlight > 0 || state.healInFlight) return;
     if (Date.now() - state.visibleSince < 3000) return;
-
     const item = currentItem();
     const id = mediaId(item);
     if (!id) return;
@@ -768,33 +680,20 @@
       }
       if (asset <= 0) {
         if (!awaiting.zeroDurationSince) awaiting.zeroDurationSince = now;
-        if (now - awaiting.zeroDurationSince >= 8000) {
-          void failClosedPreview(id);
-        }
+        if (now - awaiting.zeroDurationSince >= 8000) void failClosedPreview(id);
         return;
       }
       awaiting.zeroDurationSince = 0;
-      if (awaiting.badDuration !== asset) {
-        awaiting.badDuration = asset;
-        awaiting.badDurationSince = now;
-      } else if (now - awaiting.badDurationSince >= 2500) {
-        void failClosedPreview(id);
-      }
+      if (awaiting.badDuration !== asset) { awaiting.badDuration = asset; awaiting.badDurationSince = now; }
+      else if (now - awaiting.badDurationSince >= 2500) void failClosedPreview(id);
       return;
     }
-
-    if (!(exp > 90) || !(asset >= 10 && asset <= 45 && asset < exp * 0.6)) {
-      state.previewCandidate = null;
-      return;
-    }
-
+    if (!(exp > 90) || !(asset >= 10 && asset <= 45 && asset < exp * 0.6)) { state.previewCandidate = null; return; }
     if (!state.previewCandidate || state.previewCandidate.id !== id || state.previewCandidate.asset !== asset) {
       state.previewCandidate = { id, asset, since: now, catalog: exp };
       return;
     }
-
     if (now - state.previewCandidate.since < 2500) return;
-
     const key = previewKey(id);
     if (state.healScheduled.has(key) || state.healAttempted.has(key)) return;
     log(`stable preview detected song=${id} catalog=${exp}s asset=${asset}s`);
@@ -809,12 +708,7 @@
     const currentTime = playbackTime();
     const duration = asset || exp;
     state.lastProgressAt = Date.now();
-    send('progress', {
-      currentTime,
-      duration,
-      assetDuration: asset,
-      catalogDuration: exp
-    });
+    send('progress', { currentTime, duration, assetDuration: asset, catalogDuration: exp });
     previewHealTick();
   };
 
@@ -827,18 +721,10 @@
       try { state.music.addEventListener(key, callback); }
       catch (error) { log(`event listener install failed ${name}: ${error?.message || error}`); }
     };
-
     bind('playbackTimeDidChange', sendProgress);
     bind('playbackStateDidChange', () => { sendState(); sendProgress(); });
-    bind('nowPlayingItemDidChange', () => {
-      const item = currentItem();
-      sendItem(item);
-      void topUpQueue();
-    });
-    bind('queueItemsDidChange', () => {
-      sendState();
-      void topUpQueue();
-    });
+    bind('nowPlayingItemDidChange', () => { sendItem(currentItem()); void topUpQueue(); });
+    bind('queueItemsDidChange', () => { sendState(); void topUpQueue(); });
     bind('authorizationStatusDidChange', () => authSnapshot('authorizationStatusDidChange'));
     bind('mediaPlaybackError', event => {
       const message = event?.message || event?.error?.message || String(event || 'media playback error');
@@ -846,74 +732,65 @@
       log(`mediaPlaybackError ${message}`);
       send('error', { message });
     });
-    const mediaKeyLog = event => {
-      log(`MEDIA_KEY observed type=${event?.type || 'encrypted'} initDataType=${event?.initDataType || ''}; diagnostic only`);
-    };
+    const mediaKeyLog = event => log(`MEDIA_KEY observed type=${event?.type || 'encrypted'} initDataType=${event?.initDataType || ''}; diagnostic only`);
     document.addEventListener('encrypted', mediaKeyLog, true);
     document.addEventListener('webkitneedkey', mediaKeyLog, true);
-    bind('playbackTargetAvailableDidChange', event => {
-      log(`playback target changed ${JSON.stringify(event || {})}`);
-    });
+    bind('playbackTargetAvailableDidChange', event => log(`playback target changed ${JSON.stringify(event || {})}`));
   };
 
   const initMK = async () => {
-    if (state.ready) return state.music;
+    if (state.ready && state.music) return state.music;
     if (state.initPromise) return state.initPromise;
 
+    state.initializing = true;
     state.initPromise = (async () => {
       const delays = [1000, 3000, 8000];
       while (!state.ready) {
         state.initAttempts += 1;
+        const attempt = state.initAttempts;
         try {
-          if (!window.MusicKit) throw new Error('MusicKit JS v3 not loaded');
           if (!CONFIG.developerToken) throw new Error('developerToken missing from AOI_CONFIG');
 
-          log(`initMK attempt=${state.initAttempts}`);
+          reportInit('waitingForScript', `attempt ${attempt}: waiting for document musickitloaded/global MusicKit`);
+          const musicKit = await waitForMusicKitScript(12000);
+          if (!musicKit || typeof musicKit.configure !== 'function') throw new Error('MusicKit JS v3 did not expose configure()');
+
+          reportInit('configuring', `attempt ${attempt}: calling MusicKit.configure (12s timeout)`);
           const config = {
             developerToken: CONFIG.developerToken,
             app: { name: 'AoiMusic', build: ENGINE_VERSION },
             sourceType: 'web'
           };
+          // This timeout wraps configure itself. The former 15s timeout only
+          // wrapped the later ready-event wait, allowing configure to hang forever.
+          const configureResult = await configureMusicKit(musicKit, config);
 
-          await Promise.resolve(window.MusicKit.configure(config));
-          const instance = window.MusicKit.getInstance();
-          if (!instance) throw new Error('MusicKit.getInstance returned nil');
-          state.music = instance;
-
-          // Wait for a genuinely ready instance. Object existence alone is not
-          // treated as ready; the bounded event wait is followed by a live check.
-          if (instance.isReady !== true) {
-            await new Promise((resolve, reject) => {
-              let finished = false;
-              const timeout = setTimeout(() => {
-                if (finished) return;
-                finished = true;
-                reject(new Error('MusicKit ready wait timed out'));
-              }, 15000);
-              const readyEvent = window.MusicKit.Events?.ready || 'ready';
-              const onReady = () => {
-                if (finished) return;
-                finished = true;
-                clearTimeout(timeout);
-                try { instance.removeEventListener(readyEvent, onReady); } catch (_) {}
-                resolve();
-              };
-              try { instance.addEventListener(readyEvent, onReady); } catch (_) {}
-              // Some v3 builds finish configure without exposing isReady.
-              Promise.resolve().then(() => {
-                if (instance.isReady === true) onReady();
-              });
-            });
+          reportInit('waitingForInstance', `attempt ${attempt}: resolving configured MusicKit instance`);
+          const instance = (configureResult && typeof configureResult === 'object')
+            ? configureResult
+            : musicKit.getInstance?.();
+          if (!instance) throw new Error('MusicKit.getInstance returned nil after configure resolved');
+          if (typeof instance.authorize !== 'function' || typeof instance.addEventListener !== 'function') {
+            throw new Error('MusicKit instance is missing authorize/addEventListener methods');
+          }
+          if (instance.isReady === false) {
+            const readyDeadline = Date.now() + 8000;
+            while (instance.isReady === false && Date.now() < readyDeadline) await sleep(150);
+            if (instance.isReady === false) throw new Error('MusicKit instance remained isReady=false for 8000ms after configure');
           }
 
+          state.music = instance;
+          reportInit('installingEvents', `attempt ${attempt}: installing playback and authorization listeners`);
+          installEvents();
           state.ready = true;
           state.initializing = false;
-          installEvents();
+          state.lastError = null;
+          reportInit('ready', 'configure resolved; MusicKit instance validated; event listeners installed');
           authSnapshot('configure');
           send('boot', { version: ENGINE_VERSION, ready: true });
           send('ready', { version: ENGINE_VERSION, ready: true });
           sendState();
-          if (state.music.isAuthorized) sendAuth();
+          sendAuth();
 
           clearInterval(state.heartbeatTimer);
           clearInterval(state.previewTimer);
@@ -930,15 +807,24 @@
           state.listenersInstalled = false;
           state.music = null;
           state.lastError = error?.message || String(error);
-          log(`initMK failed attempt=${state.initAttempts}: ${state.lastError}`);
-          send('error', { message: `MusicKit initialization failed: ${state.lastError}` });
-          const delay = delays[Math.min(state.initAttempts - 1, delays.length - 1)];
+          const failedStage = state.initStage;
+          reportInit('retryScheduled', `attempt ${attempt} failed at ${failedStage}: ${state.lastError}`);
+          send('error', { message: `MusicKit initialization failed at ${failedStage}: ${state.lastError}`, stage: failedStage, attempt });
+          const delay = delays[Math.min(attempt - 1, delays.length - 1)];
           await sleep(delay);
         }
       }
       return state.music;
-    })().finally(() => {
+    })().catch(error => {
+      state.ready = false;
+      state.initializing = false;
+      state.lastError = error?.message || String(error);
+      reportInit('failed', state.lastError);
+      send('error', { message: `MusicKit initialization aborted: ${state.lastError}` });
+      throw error;
+    }).finally(() => {
       state.initPromise = null;
+      if (!state.ready) state.initializing = false;
     });
 
     return state.initPromise;
@@ -968,13 +854,8 @@
   };
 
   document.addEventListener('visibilitychange', visibilityChanged);
-  window.addEventListener('pageshow', () => {
-    log('pageshow observed (does not advance foreground epoch)');
-    sendAuth();
-  });
-  window.addEventListener('pagehide', () => {
-    log('pagehide observed');
-  });
+  window.addEventListener('pageshow', () => { log('pageshow observed (does not advance foreground epoch)'); sendAuth(); });
+  window.addEventListener('pagehide', () => log('pagehide observed'));
   window.addEventListener('message', event => {
     if (event.data?.type === 'aoi-command') {
       const { method, args = [] } = event.data;
@@ -991,28 +872,10 @@
   installNetworkDiagnostics();
 
   const engineMethods = {
-    initMK,
-    authorize,
-    unauthorize,
-    sendAuth,
-    authState,
-    healthCheck,
-    recoverAuth,
-    playQueue,
-    playStation,
-    play,
-    pause,
-    next,
-    prev,
-    seek,
-    jumpTo,
-    setRepeat,
-    setShuffle,
-    setRelayEnabled,
-    foreground,
-    previewHealTick,
-    notifyDOMDialog,
-    blockAlert
+    initMK, authorize, unauthorize, sendAuth, authState, healthCheck, recoverAuth,
+    playQueue, playStation, play, pause, next, prev, seek, jumpTo,
+    setRepeat, setShuffle, setRelayEnabled, foreground, previewHealTick,
+    notifyDOMDialog, blockAlert
   };
 
   window.AoiEngine = Object.assign(engineMethods, {
@@ -1029,18 +892,24 @@
         queueSignature: state.queueSignature,
         queueOffset: state.queueOffset,
         setQueueInFlight: state.setQueueInFlight,
-        foregroundEpoch: state.foregroundEpoch
+        foregroundEpoch: state.foregroundEpoch,
+        initStage: state.initStage,
+        initDetail: state.initDetail,
+        initAttempts: state.initAttempts
       };
     }
   });
 
   send('boot', { version: ENGINE_VERSION, ready: false });
+  reportInit('waitingForScript', 'engine document booted; awaiting MusicKit script');
   log(`engine document booted v${ENGINE_VERSION}`);
 
   if (document.readyState === 'complete' || document.readyState === 'interactive') {
-    void initMK();
+    void initMK().catch(error => log(`initial initMK rejection observed: ${error?.message || error}`));
   } else {
-    document.addEventListener('DOMContentLoaded', () => void initMK(), { once: true });
+    document.addEventListener('DOMContentLoaded', () => {
+      void initMK().catch(error => log(`initial initMK rejection observed: ${error?.message || error}`));
+    }, { once: true });
   }
 })();
 </script>
