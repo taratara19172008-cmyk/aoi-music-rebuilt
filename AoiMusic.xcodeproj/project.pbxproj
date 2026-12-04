@@ -33,6 +33,7 @@
 		00000000000000000000003F /* Embed AoiWidget.appex */ = {isa = PBXBuildFile; fileRef = 000000000000000000000023; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		00000000000000000000003D /* engine.html in Resources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000000B; };
 		00000000000000000000003E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000000E; };
+		00000000000000000000005B /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000005A; };
 		000000000000000000000001 /* AoiMusicApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AoiMusicApp.swift; sourceTree = "<group>"; };
 		000000000000000000000002 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		000000000000000000000003 /* EngineBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineBridge.swift; sourceTree = "<group>"; };
@@ -47,6 +48,7 @@
 		00000000000000000000000C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		00000000000000000000000D /* AoiMusic.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AoiMusic.entitlements; sourceTree = "<group>"; };
 		00000000000000000000000E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		00000000000000000000005A /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer; path = AppIcon.icon; sourceTree = "<group>"; };
 		000000000000000000000010 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		000000000000000000000011 /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
 		000000000000000000000012 /* SearchFieldView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchFieldView.swift; sourceTree = "<group>"; };
@@ -65,7 +67,7 @@
 		000000000000000000000020 /* AoiWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AoiWidget.entitlements; sourceTree = "<group>"; };
 		000000000000000000000022 /* AoiMusic.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AoiMusic.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		000000000000000000000023 /* AoiWidget.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = AoiWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		000000000000000000000041 /* AoiMusic */ = {isa = PBXGroup; children = (000000000000000000000001, 000000000000000000000002, 000000000000000000000003, 000000000000000000000004, 000000000000000000000005, 000000000000000000000006, 000000000000000000000007, 000000000000000000000008, 000000000000000000000009, 00000000000000000000000A, 00000000000000000000000B, 00000000000000000000000C, 00000000000000000000000D, 00000000000000000000000E,); path = AoiMusic; sourceTree = "<group>"; };
+		000000000000000000000041 /* AoiMusic */ = {isa = PBXGroup; children = (000000000000000000000001, 000000000000000000000002, 000000000000000000000003, 000000000000000000000004, 000000000000000000000005, 000000000000000000000006, 000000000000000000000007, 000000000000000000000008, 000000000000000000000009, 00000000000000000000000A, 00000000000000000000000B, 00000000000000000000000C, 00000000000000000000000D, 00000000000000000000000E, 00000000000000000000005A,); path = AoiMusic; sourceTree = "<group>"; };
 		00000000000000000000000F /* Views */ = {isa = PBXGroup; children = (000000000000000000000010, 000000000000000000000011, 000000000000000000000012, 000000000000000000000013, 000000000000000000000014, 000000000000000000000015, 000000000000000000000016, 000000000000000000000017, 000000000000000000000018, 000000000000000000000019, 00000000000000000000001A, 00000000000000000000001B,); path = Views; sourceTree = "<group>"; };
 		00000000000000000000001C /* AoiWidget */ = {isa = PBXGroup; children = (00000000000000000000001D, 00000000000000000000001E, 00000000000000000000001F, 000000000000000000000020,); path = AoiWidget; sourceTree = "<group>"; };
 		000000000000000000000021 /* Products */ = {isa = PBXGroup; children = (000000000000000000000022, 000000000000000000000023,); name = Products; sourceTree = "<group>"; };
@@ -74,7 +76,7 @@
 		000000000000000000000047 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (00000000000000000000003A, 00000000000000000000003B, 00000000000000000000003C,); runOnlyForDeploymentPostprocessing = 0; };
 		000000000000000000000048 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		000000000000000000000049 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		00000000000000000000004A /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (00000000000000000000003D, 00000000000000000000003E,); runOnlyForDeploymentPostprocessing = 0; };
+		00000000000000000000004A /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (00000000000000000000003D, 00000000000000000000003E, 00000000000000000000005B,); runOnlyForDeploymentPostprocessing = 0; };
 		00000000000000000000004B /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		00000000000000000000004C /* Embed App Extensions */ = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (00000000000000000000003F,); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
 		00000000000000000000004D /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = 000000000000000000000042; proxyType = 1; remoteGlobalIDString = 000000000000000000000044; remoteInfo = AoiWidgetExtension; };
