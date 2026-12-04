@@ -16,14 +16,17 @@ struct AoiWidgetProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (AoiWidgetEntry) -> Void) {
-        completion(AoiWidgetEntry(date: Date(), snapshot: WidgetSharedStore.read(), artworkData: nil))
+        let value = WidgetSharedStore.read()
+        completion(AoiWidgetEntry(date: Date(), snapshot: value, artworkData: value.artworkData))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<AoiWidgetEntry>) -> Void) {
         Task {
             let value = WidgetSharedStore.read()
-            var image: Data?
-            if let raw = value.artworkURL, let url = URL(string: raw) {
+            // Main-app App Group image cache is the primary source. Downloading
+            // from artworkURL remains a fallback for older snapshots/installations.
+            var image = value.artworkData
+            if image == nil, let raw = value.artworkURL, let url = URL(string: raw) {
                 image = try? await URLSession.shared.data(from: url).0
             }
             let entry = AoiWidgetEntry(date: Date(), snapshot: value, artworkData: image)
