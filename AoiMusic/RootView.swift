@@ -79,7 +79,7 @@ struct RootView: View {
                     .zIndex(20)
             }
         }
-        .tint(settings.accentTint)
+        .tint(Color.primary)
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .animation(.spring(response: 0.42, dampingFraction: 0.9), value: player.showNowPlaying)
         .sheet(item: $player.selectedItemForDetail) { item in

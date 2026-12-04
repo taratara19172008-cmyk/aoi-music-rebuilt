@@ -48,7 +48,14 @@ final class APIClient {
         request.httpMethod = method
         request.httpBody = body
         request.setValue("Bearer \(developerToken)", forHTTPHeaderField: "Authorization")
-        if user, let musicUserToken { request.setValue(musicUserToken, forHTTPHeaderField: "Music-User-Token") }
+        // This Developer Token is source-origin locked. These headers are
+        // required on every native Apple Music API request, including catalog,
+        // library pagination, lyrics and AMP mutations.
+        request.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        request.setValue("https://music.apple.com/", forHTTPHeaderField: "Referer")
+        if user, let musicUserToken {
+            request.setValue(musicUserToken, forHTTPHeaderField: "Music-User-Token")
+        }
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
 
         let start = Date()
@@ -160,16 +167,63 @@ final class APIClient {
         try decodeItems(try await request(path: "catalog/\(storefront)/artists/\(id)/albums", query: [URLQueryItem(name: "limit", value: "50")]))
     }
 
-    /// Apple Music Live Radio is a public catalog request. It does not need a
-    /// Music-User-Token. Apple's featured filter currently returns one item.
+    /// Loads public Apple Music Live Radio first from the active storefront,
+    /// then from US when the active storefront has no featured stations.
+    /// Personalized station recommendations are an optional addition and are
+    /// queried only when a non-empty Music-User-Token is available.
     func stations(storefront: String = "cn") async throws -> [RadioStation] {
-        let data = try await request(
-            path: "catalog/\(storefront)/stations",
-            query: [URLQueryItem(name: "filter[featured]", value: "apple-music-live-radio")]
-        )
-        return try decodeItems(data).map {
+        let storefronts = [storefront, "us"].reduce(into: [String]()) { result, value in
+            if !value.isEmpty && !result.contains(value) { result.append(value) }
+        }
+
+        var catalogItems: [MusicItem] = []
+        var lastCatalogError: Error?
+
+        for candidate in storefronts {
+            do {
+                let data = try await request(
+                    path: "catalog/\(candidate)/stations",
+                    query: [URLQueryItem(name: "filter[featured]", value: "apple-music-live-radio")]
+                )
+                let items = try decodeItems(data)
+                EngineBridge.shared.appendLog("radio featured catalog storefront=\(candidate) count=\(items.count)")
+                if !items.isEmpty {
+                    catalogItems = items
+                    break
+                }
+            } catch {
+                lastCatalogError = error
+                EngineBridge.shared.appendLog("radio featured catalog failed storefront=\(candidate): \(error.localizedDescription)")
+            }
+        }
+
+        var personalizedStations: [MusicItem] = []
+        if musicUserToken != nil {
+            do {
+                let recommendations = try await pagedItems(
+                    path: "me/recommendations",
+                    query: [URLQueryItem(name: "limit", value: "100")],
+                    user: true
+                )
+                personalizedStations = recommendations.filter { $0.type.lowercased() == "stations" }
+                EngineBridge.shared.appendLog("radio personalized stations count=\(personalizedStations.count)")
+            } catch {
+                // A stale or unavailable personal recommendation feed must not
+                // hide public catalog stations that were already loaded.
+                EngineBridge.shared.appendLog("radio personalized recommendations failed: \(error.localizedDescription)")
+            }
+        } else {
+            EngineBridge.shared.appendLog("radio personalized recommendations skipped: no Music-User-Token")
+        }
+
+        var seen = Set<String>()
+        let merged = (catalogItems + personalizedStations).filter { seen.insert($0.id).inserted }
+        let stations = merged.map {
             RadioStation(id: $0.id, name: $0.title, artworkURL: $0.artworkURL, stationURL: $0.url)
         }
+
+        if stations.isEmpty, let lastCatalogError { throw lastCatalogError }
+        return stations
     }
 
     func recentlyPlayed() async throws -> [MusicItem] { try await pagedItems(path: "me/recent/played", query: [URLQueryItem(name: "limit", value: "100")], user: true) }
