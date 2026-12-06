@@ -17,12 +17,12 @@
 'use strict';
 
 /*
- * AoiMusic Engine 109.24
+ * AoiMusic Engine 109.25
  * Playback invariants retained: ID-only setQueue, serialized op chain,
  * mutually-exclusive queue mutation, one preview repair, fail-closed recovery.
  */
 (() => {
-  const ENGINE_VERSION = '109.24';
+  const ENGINE_VERSION = '109.25';
   const CONFIG = Object.assign({ developerToken: '', relayBase: '', storefront: 'cn', relayEnabled: false }, window.AOI_CONFIG || {});
   const CATALOG_ID_FETCH_LIMIT = 300;
   const APPLE_API_ORIGIN = 'https://api.music.apple.com';
@@ -77,6 +77,8 @@
     healInFlight: false,
     previewCandidate: null,
     healAwaiting: null,
+    lastTrackEndSignature: '',
+    lastTrackEndAt: 0,
     lastItemId: null,
     lastProgressAt: 0,
     progressObservation: null,
@@ -360,6 +362,45 @@
     return String(raw).toLowerCase() === 'playing' || Number(raw) === 2;
   };
 
+  const explicitTerminalPlaybackState = () => {
+    const music = state.music;
+    const rawValues = [music?.player?.playbackState, music?.playbackState].filter(value => value !== null && value !== undefined);
+    const states = window.MusicKit?.PlaybackStates || {};
+    const terminalValues = [states.stopped, states.ended].filter(value => value !== undefined);
+    for (const raw of rawValues) {
+      if (terminalValues.some(value => raw === value)) return true;
+      const label = String(raw).toLowerCase().split('.').pop();
+      if (label === 'stopped' || label === 'ended' || label === 'completed') return true;
+    }
+    return false;
+  };
+
+  const trackEndSnapshot = () => {
+    const item = currentItem();
+    const id = mediaId(item) || state.lastItemId || '';
+    const time = playbackTime();
+    const duration = assetDuration() || catalogDuration(item);
+    const terminalState = explicitTerminalPlaybackState();
+    const playing = enginePlaying();
+    const emptyItem = !item;
+    const nearEnd = duration > 0 && time >= Math.max(0, duration - 1.25);
+    return { id, time, duration, terminalState, playing, emptyItem, nearEnd, ended: emptyItem || terminalState || (!playing && nearEnd) };
+  };
+
+  const observeTrackEndReadOnly = reason => {
+    const snapshot = trackEndSnapshot();
+    if (!snapshot.ended) return false;
+    const signature = `${snapshot.id}|${snapshot.terminalState}|${snapshot.emptyItem}|${snapshot.nearEnd}|${Math.floor(snapshot.time)}`;
+    const now = Date.now();
+    if (signature !== state.lastTrackEndSignature || now - state.lastTrackEndAt >= 5000) {
+      state.lastTrackEndSignature = signature;
+      state.lastTrackEndAt = now;
+      const repeatRaw = Number(state.music?.repeatMode ?? state.music?.player?.repeatMode ?? 0);
+      log(`track-end observation reason=${reason} item=${snapshot.id || 'none'} time=${snapshot.time.toFixed(2)}s duration=${snapshot.duration.toFixed(2)}s stopped=${!snapshot.playing} terminalState=${snapshot.terminalState} emptyItem=${snapshot.emptyItem} nearEnd=${snapshot.nearEnd} repeatModeNative=${repeatRaw}; automatic actions=read-only; no play()/setQueue()/jumpTo()`);
+    }
+    return true;
+  };
+
   // Require two plausible forward increments before using time movement to
   // overrule a stale false playing flag. Permit a short stationary sample so
   // integer/quantized playback clocks still work at a 500ms poll cadence. A
@@ -482,22 +523,46 @@
     }
   };
 
-  const queueIndex = () => {
-    const activeId = currentItemId();
-    const logicalIndex = state.appQueueIds.indexOf(activeId);
-    if (logicalIndex >= 0) return logicalIndex;
-
-    if (activeId && state.appQueueIds.length) {
-      log(`queue item id is not present in appQueueIds; falling back to MusicKit index id=${activeId}`);
-    }
+  const nativeQueueSnapshot = () => {
     const player = state.music?.player;
-    const queue = state.music?.queue || player?.queue;
+    const queue = player?.queue || state.music?.queue;
+    const items = Array.isArray(queue?.items)
+      ? queue.items
+      : Array.isArray(queue)
+        ? queue
+        : null;
+    const count = readActualQueueCount(queue);
     const candidates = [player?.nowPlayingItemIndex, queue?.position, queue?.currentItemIndex, player?.queuePosition];
+    let position = null;
     for (const value of candidates) {
       const n = Number(value);
-      if (Number.isInteger(n) && n >= 0) return n;
+      if (Number.isInteger(n) && n >= 0) { position = n; break; }
     }
-    return 0;
+    return { queue, items, count, position };
+  };
+
+  // appQueueIds is diagnostic metadata only. Skip decisions and expected
+  // neighbours are derived from MusicKit's actual queue position/items.
+  const nativeQueueNeighbour = direction => {
+    const snapshot = nativeQueueSnapshot();
+    if (!snapshot.items || snapshot.position === null || snapshot.items.length === 0) return null;
+    const length = snapshot.items.length;
+    let target = snapshot.position + (direction === 'next' ? 1 : -1);
+    const repeatRaw = Number(state.music?.repeatMode ?? state.music?.player?.repeatMode ?? 0);
+    const repeatAll = repeatRaw === 2;
+    if (target < 0 || target >= length) {
+      if (!repeatAll) return null;
+      target = (target + length) % length;
+    }
+    return mediaId(snapshot.items[target]) || null;
+  };
+
+  const queueIndex = () => {
+    const snapshot = nativeQueueSnapshot();
+    if (snapshot.position !== null) return snapshot.position;
+    const activeId = currentItemId();
+    const logicalIndex = state.appQueueIds.indexOf(activeId);
+    return logicalIndex >= 0 ? logicalIndex : 0;
   };
 
   const sendState = (snapshotSource = 'manual-state') => {
@@ -641,7 +706,7 @@
     return resolved;
   };
 
-  const setQueueDroppingBad = async (ids, targetId) => {
+  const setQueueDroppingBad = async (ids, targetId, { startPlayback = false, playbackReason = 'unspecified' } = {}) => {
     const candidates = (Array.isArray(ids) ? ids : []).map(String).filter(Boolean);
     if (!targetId || !candidates.includes(String(targetId))) throw new Error(`target song id ${targetId || '(empty)'} is not present in the requested queue`);
     const targetIndex = candidates.indexOf(String(targetId));
@@ -680,14 +745,19 @@
 
     state.queueDiagnostics.acceptedCount = acceptedIDs.length;
     state.queueDiagnostics.droppedCount = ordered.length - acceptedIDs.length;
-    // This happens only after the entire native queue has been counted and
-    // verified. Repeat behavior is left to MusicKit's native queue engine.
-    try {
-      await state.music.play();
-      log(`native queue playback started after verification songs=${acceptedIDs.length} first=${acceptedIDs[0]} last=${acceptedIDs[acceptedIDs.length - 1]}`);
-    } catch (error) {
-      log(`native queue verified but playback start failed songs=${acceptedIDs.length}: ${error?.message || error}`);
-      throw error;
+    // Initial user-requested queue setup and jumpTo start only after verification.
+    // Preview repair opts out and must separately prove playback is still active
+    // and not at the end before it may resume the rebuilt queue.
+    if (startPlayback) {
+      try {
+        await state.music.play();
+        log(`native queue playback started after verification reason=${playbackReason} songs=${acceptedIDs.length} first=${acceptedIDs[0]} last=${acceptedIDs[acceptedIDs.length - 1]}`);
+      } catch (error) {
+        log(`native queue verified but playback start failed reason=${playbackReason} songs=${acceptedIDs.length}: ${error?.message || error}`);
+        throw error;
+      }
+    } else {
+      log(`native queue verified without starting playback reason=${playbackReason} songs=${acceptedIDs.length}`);
     }
     return acceptedIDs;
   };
@@ -720,7 +790,7 @@
       state.healAwaiting = null;
       state.previewCandidate = null;
       try {
-        const acceptedIDs = await mutate(async () => await setQueueDroppingBad(ordered, first));
+        const acceptedIDs = await mutate(async () => await setQueueDroppingBad(ordered, first, { startPlayback: true, playbackReason: 'playQueue' }));
         state.appQueueIds = acceptedIDs;
         state.queueSignature = queueSignature(acceptedIDs);
       } catch (error) {
@@ -852,26 +922,11 @@
       return false;
     }
 
-    log(`next uses native complete queue count=${state.appQueueIds.length} queueVerified=${state.queueDiagnostics.verified}`);
-
     const previousId = currentItemId();
+    const native = nativeQueueSnapshot();
     const logicalIndex = state.appQueueIds.indexOf(previousId);
-    let expectedId = null;
-
-    if (state.appQueueIds.length) {
-      if (logicalIndex < 0) {
-        log(`next held: actual item ${previousId || 'unknown'} is not mapped in appQueueIds`);
-        sendState();
-        return false;
-      }
-      const repeatAll = Number(state.music.repeatMode ?? state.music.player?.repeatMode ?? 0) === 2;
-      if (logicalIndex >= state.appQueueIds.length - 1 && !repeatAll) {
-        log(`next boundary: already at last logical item index=${logicalIndex}; queue unchanged`);
-        sendState();
-        return false;
-      }
-      expectedId = state.appQueueIds[(logicalIndex + 1) % state.appQueueIds.length];
-    }
+    const expectedId = nativeQueueNeighbour('next');
+    log(`next dispatch nativePosition=${native.position ?? 'unknown'} nativeCount=${native.count ?? 'unknown'} nativeItems=${native.items?.length ?? 'unavailable'} logicalIndexDiagnosticOnly=${logicalIndex} expectedNativeItem=${expectedId || 'none'}; appQueueIds cannot veto`);
 
     const invoked = await invokeQueueSkip('next', previousId);
     if (!invoked) {
@@ -882,7 +937,7 @@
     const changed = await waitForTrackChange(previousId, expectedId, 'next');
     sendItem(currentItem());
     sendState();
-    if (!changed) log('next result: no confirmed track transition; no queue rebuild was attempted');
+    if (!changed) log(`next result: MusicKit did not change current item; native boundary/queue semantics retained position=${native.position ?? 'unknown'} count=${native.count ?? 'unknown'}`);
     return changed;
   });
 
@@ -892,41 +947,14 @@
       return false;
     }
 
-    const currentTime = playbackTime();
-    if (currentTime > 3) {
-      try {
-        const restarted = await performSeek(0, 'previous-restart');
-        if (restarted !== false) {
-          sendProgress(false, 0, true);
-          sendState();
-          return true;
-        }
-      } catch (error) {
-        log(`previous restart failed: ${error?.message || error}`);
-        send('error', { message: `previous restart: ${error?.message || error}` });
-      }
-      return false;
-    }
-
     const previousId = currentItemId();
+    const native = nativeQueueSnapshot();
     const logicalIndex = state.appQueueIds.indexOf(previousId);
-    let expectedId = null;
+    const expectedId = nativeQueueNeighbour('previous');
+    log(`previous dispatch nativePosition=${native.position ?? 'unknown'} nativeCount=${native.count ?? 'unknown'} nativeItems=${native.items?.length ?? 'unavailable'} logicalIndexDiagnosticOnly=${logicalIndex} playhead=${playbackTime().toFixed(2)}s expectedNativeItem=${expectedId || 'none'}; appQueueIds cannot veto`);
 
-    if (state.appQueueIds.length) {
-      if (logicalIndex < 0) {
-        log(`previous held: actual item ${previousId || 'unknown'} is not mapped in appQueueIds`);
-        sendState();
-        return false;
-      }
-      const repeatAll = Number(state.music.repeatMode ?? state.music.player?.repeatMode ?? 0) === 2;
-      if (logicalIndex <= 0 && !repeatAll) {
-        log('previous boundary: already at first logical item and playhead is within 3s; queue unchanged');
-        sendState();
-        return false;
-      }
-      expectedId = state.appQueueIds[(logicalIndex - 1 + state.appQueueIds.length) % state.appQueueIds.length];
-    }
-
+    // Match the 109.21 instance-level transport path. Do not substitute a
+    // seek-to-zero or app-maintained index decision for MusicKit's skip API.
     const invoked = await invokeQueueSkip('previous', previousId);
     if (!invoked) {
       sendState();
@@ -936,7 +964,7 @@
     const changed = await waitForTrackChange(previousId, expectedId, 'previous');
     sendItem(currentItem());
     sendState();
-    if (!changed) log('previous result: no confirmed track transition; no queue rebuild was attempted');
+    if (!changed) log(`previous result: MusicKit did not change current item; native boundary/queue semantics retained position=${native.position ?? 'unknown'} count=${native.count ?? 'unknown'}`);
     return changed;
   });
 
@@ -1009,7 +1037,7 @@
     state.appQueueIds = rotated;
     state.healAwaiting = null;
     state.previewCandidate = null;
-    const acceptedIDs = await setQueueDroppingBad(rotated, selected);
+    const acceptedIDs = await setQueueDroppingBad(rotated, selected, { startPlayback: true, playbackReason: 'jumpTo' });
     state.appQueueIds = acceptedIDs;
     state.queueSignature = queueSignature(acceptedIDs);
     sendState();
@@ -1100,6 +1128,7 @@
       lastEventAt: state.lastEventAt,
       eventBindings: bindings,
       queue: { ...state.queueDiagnostics, appQueueCount: state.appQueueIds.length, currentItemId: currentItemId() },
+      trackEnd: { lastSignature: state.lastTrackEndSignature, lastAt: state.lastTrackEndAt, observation: trackEndSnapshot() },
       seeks: { ...state.seekDiagnostics },
       polling: {
         targetIntervalMs: 500,
@@ -1180,7 +1209,18 @@
 
   const previewKey = id => `${state.foregroundEpoch}:${id}`;
   const failClosedPreview = async id => {
-    try { await state.music.pause(); } catch (_) {}
+    // Fail closed only while the same track is actively playing. A stopped or
+    // ended track is observationally terminal and must not trigger transport.
+    const snapshot = trackEndSnapshot();
+    if (snapshot.ended || !snapshot.playing) {
+      log(`preview fail-closed action suppressed at stopped/ended track item=${id} reason=read-only track-end`);
+      state.healAwaiting = null;
+      state.previewCandidate = null;
+      observeTrackEndReadOnly('preview-fail-closed-suppressed');
+      return;
+    }
+    try { await state.music.pause(); }
+    catch (error) { log(`preview fail-closed pause failed song=${id}: ${error?.message || error}`); }
     log(`preview blocked after one rebuild song=${id}`);
     state.healAwaiting = null;
     state.previewCandidate = null;
@@ -1190,27 +1230,58 @@
   const rebuildCurrentQueueForPreview = async id => {
     const key = previewKey(id);
     if (state.healScheduled.has(key) || state.healAttempted.has(key)) return;
+    const initial = trackEndSnapshot();
+    if (!initial.playing || initial.ended || !initial.duration || initial.time >= initial.duration - 1.5) {
+      state.previewCandidate = null;
+      log(`preview heal suppressed before queue mutation item=${id} playing=${initial.playing} ended=${initial.ended} time=${initial.time.toFixed(2)}s duration=${initial.duration.toFixed(2)}s`);
+      observeTrackEndReadOnly('preview-heal-suppressed');
+      return;
+    }
     state.healScheduled.add(key);
     state.healAttempted.add(key);
     const capturedEpoch = state.foregroundEpoch;
     const capturedId = id;
+    const capturedTime = initial.time;
+    const capturedDuration = initial.duration;
+    const capturedAt = performance.now();
     state.healInFlight = true;
     try {
       await op(async () => mutate(async () => {
-        if (capturedEpoch !== state.foregroundEpoch || capturedId !== currentItemId()) {
-          log(`preview heal stale task discarded song=${capturedId}`);
+        const beforeCommit = trackEndSnapshot();
+        if (capturedEpoch !== state.foregroundEpoch || capturedId !== currentItemId() || !beforeCommit.playing || beforeCommit.ended || beforeCommit.time >= beforeCommit.duration - 1.5) {
+          log(`preview heal stale/terminal task discarded song=${capturedId} current=${currentItemId() || 'none'} playing=${beforeCommit.playing} ended=${beforeCommit.ended} time=${beforeCommit.time.toFixed(2)}s duration=${beforeCommit.duration.toFixed(2)}s`);
+          state.previewCandidate = null;
+          observeTrackEndReadOnly('preview-heal-pre-commit-suppressed');
           return;
         }
         const ids = state.appQueueIds.length ? state.appQueueIds.slice() : [capturedId];
         const index = ids.indexOf(capturedId);
         const rotated = index > 0 ? ids.slice(index).concat(ids.slice(0, index)) : ids;
         const started = Date.now();
-        const acceptedIDs = await setQueueDroppingBad(rotated, capturedId);
+        // Rebuild without implicit play(). After the asynchronous setQueue has
+        // settled, resume only if the original preview was still safely active
+        // for the full operation duration. Otherwise leave it stopped.
+        const acceptedIDs = await setQueueDroppingBad(rotated, capturedId, { startPlayback: false, playbackReason: 'preview-heal' });
         state.appQueueIds = acceptedIDs;
         state.queueSignature = queueSignature(acceptedIDs);
+        const elapsedSeconds = (performance.now() - capturedAt) / 1000;
+        const remainingAtStart = Math.max(0, capturedDuration - capturedTime);
+        const afterQueueItem = currentItemId();
+        const afterQueueSnapshot = trackEndSnapshot();
+        if (capturedEpoch !== state.foregroundEpoch || afterQueueItem !== capturedId ||
+            elapsedSeconds >= Math.max(0, remainingAtStart - 0.75) ||
+            !afterQueueSnapshot.playing || afterQueueSnapshot.terminalState || afterQueueSnapshot.ended ||
+            (afterQueueSnapshot.duration > 0 && afterQueueSnapshot.time >= afterQueueSnapshot.duration - 1.5)) {
+          state.previewCandidate = null;
+          state.healAwaiting = null;
+          log(`preview heal queue verified but playback resume suppressed item=${capturedId} elapsed=${elapsedSeconds.toFixed(2)}s remainingAtStart=${remainingAtStart.toFixed(2)}s afterItem=${afterQueueItem || 'none'} afterPlaying=${afterQueueSnapshot.playing} afterTerminal=${afterQueueSnapshot.terminalState} afterTime=${afterQueueSnapshot.time.toFixed(2)}s afterDuration=${afterQueueSnapshot.duration.toFixed(2)}s; no play() at track end`);
+          observeTrackEndReadOnly('preview-heal-resume-suppressed');
+          return;
+        }
+        await state.music.play();
         state.previewCandidate = null;
         state.healAwaiting = { id: capturedId, epoch: capturedEpoch, catalog: catalogDuration(currentItem()), startedAt: started, stablePreviewSince: 0, badDuration: 0, badDurationSince: 0, zeroDurationSince: 0 };
-        log(`preview queue rebuilt once song=${capturedId} epoch=${capturedEpoch} completeQueue=${acceptedIDs.length}`);
+        log(`preview queue rebuilt once song=${capturedId} epoch=${capturedEpoch} completeQueue=${acceptedIDs.length} resumed=true`);
       }));
     } catch (error) {
       log(`preview rebuild failed song=${capturedId}: ${error?.message || error}`);
@@ -1224,10 +1295,26 @@
     if (Date.now() - state.visibleSince < 3000) return;
     const item = currentItem();
     const id = mediaId(item);
-    if (!id) return;
-    const exp = catalogDuration(item);
-    const asset = assetDuration();
+    if (!id) {
+      observeTrackEndReadOnly('preview-tick-empty-item');
+      state.previewCandidate = null;
+      return;
+    }
+
     const now = Date.now();
+    const currentTime = playbackTime();
+    const asset = assetDuration();
+    const snapshot = trackEndSnapshot();
+    // Preview healing is not an end-of-track recovery mechanism. It is only
+    // allowed while the asset is actively playing and has meaningful time left.
+    if (!snapshot.playing || snapshot.terminalState || (asset > 0 && currentTime >= asset - 1.5)) {
+      if (state.previewCandidate) log(`preview candidate cleared because playback is stopped/terminal/near-end item=${id} playing=${snapshot.playing} terminal=${snapshot.terminalState} time=${currentTime.toFixed(2)}s assetDuration=${asset.toFixed(2)}s`);
+      state.previewCandidate = null;
+      observeTrackEndReadOnly('preview-tick-stopped-or-near-end');
+      return;
+    }
+
+    const exp = catalogDuration(item);
     const awaiting = state.healAwaiting?.id === id ? state.healAwaiting : null;
     if (awaiting) {
       const requiredDuration = Math.max(45, awaiting.catalog * 0.6);
@@ -1256,7 +1343,7 @@
     if (now - state.previewCandidate.since < 2500) return;
     const key = previewKey(id);
     if (state.healScheduled.has(key) || state.healAttempted.has(key)) return;
-    log(`stable preview detected song=${id} catalog=${exp}s asset=${asset}s`);
+    log(`stable preview detected while actively playing song=${id} catalog=${exp}s asset=${asset}s time=${currentTime.toFixed(2)}s`);
     void rebuildCurrentQueueForPreview(id);
   };
 
@@ -1380,11 +1467,13 @@
       // stale forward-progress evidence. Otherwise a recently advancing sample
       // could incorrectly keep the UI in playing state after the user pauses.
       if (instanceSaysPlaying === false) resetProgressInference('playbackStateDidChange instance=false');
+      observeTrackEndReadOnly('playbackStateDidChange');
       sendState('event:playbackStateDidChange');
       sendProgress(true, null, false, instanceSaysPlaying === true, 'event:playbackStateDidChange');
     });
     bind('nowPlayingItemDidChange', () => {
       installMediaSessionActions('nowPlayingItemDidChange');
+      observeTrackEndReadOnly('nowPlayingItemDidChange');
       sendItem(currentItem());
       sendProgress(false, null, false, true, 'event:nowPlayingItemDidChange');
     });

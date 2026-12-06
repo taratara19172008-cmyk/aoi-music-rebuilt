@@ -58,6 +58,20 @@ final class Player: ObservableObject {
     private var lastAppliedPlaybackDiagnostic = ""
     private var lastWidgetArtworkURL: URL?
     private var seekRequestSequence: UInt64 = 0
+    private var progressInterpolationFrozen = false
+    private var progressAnchorValue: Double = 0
+    private var progressAnchorUptime: TimeInterval = 0
+    private var progressCorrection: Double = 0
+    private var progressCorrectionUptime: TimeInterval = 0
+    private let progressCorrectionDuration: TimeInterval = 0.65
+    private let progressCorrectionLimit: Double = 0.35
+    private var progressAnchorItemID: String?
+    private var progressInterpolationTicks = 0
+    private var progressSnapshotCount = 0
+    private var lastProgressSnapshotUptime: TimeInterval = 0
+    private var lastProgressSnapshotIntervalMs: Double = 0
+    private var maxProgressSnapshotIntervalMs: Double = 0
+    private var lastInterpolationHeartbeatUptime: TimeInterval = 0
     private var lockScreenArtworkURL: URL?
     private var widgetArtworkTask: Task<Void, Never>?
 
@@ -68,6 +82,10 @@ final class Player: ObservableObject {
         bridge.$latestMessage.compactMap { $0 }.sink { [weak self] in self?.consume($0) }.store(in: &cancellables)
         bridge.$isAuthorized.assign(to: &$isAuthorized)
         bridge.$storefront.assign(to: &$storefront)
+        Timer.publish(every: 0.05, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] _ in self?.tickProgressInterpolation() }
+            .store(in: &cancellables)
         installWidgetCommandListener()
         configureRemoteCommands()
         Task { await refreshLibrary() }
@@ -98,13 +116,14 @@ final class Player: ObservableObject {
             publishNowPlaying()
         case "progress":
             guard acceptPlaybackSequence(payload) else { break }
-            progress = max(0, number("currentTime"))
             if number("duration") > 0 { duration = number("duration") }
             applyEnginePlaying(payload, messageType: message.type)
-            if bool("seekAcknowledged") { seekCompletionToken &+= 1 }
+            let seekAcknowledged = bool("seekAcknowledged")
+            applyProgressSnapshot(max(0, number("currentTime")), seekAcknowledged: seekAcknowledged)
+            if seekAcknowledged { seekCompletionToken &+= 1 }
             checkPreviewClip(catalogDuration: number("catalogDuration"), assetDuration: number("assetDuration"))
-            // The progress snapshot carries the engine's authoritative playing
-            // state as well as time. It also advances Lock Screen elapsed time.
+            // The interpolated display playhead is also used for Now Playing;
+            // audio transport is never changed by this local display clock.
             publishNowPlaying()
         case "seekFailed":
             bridge.appendLog("seek rejected by engine id=\(string("requestId", "unknown")): \(string("message", "unknown error"))")
@@ -114,12 +133,109 @@ final class Player: ObservableObject {
             let next = MusicItem(id: id, type: "songs", title: string("title", currentItem?.title ?? "未知歌曲"), artistName: string("artistName"), albumName: string("albumName"), artworkURL: URL(string: string("artworkURL")), durationMillis: Int(number("durationMillis")))
             currentItem = next
             duration = next.durationSeconds
-            progress = 0
+            resetProgressInterpolation(to: 0, itemID: id, reason: "itemChanged")
             publishNowPlaying()
         case "ready": Task { bridge.authState() }
         case "previewExhausted": handlePreviewExhausted(message)
         default: break
         }
+    }
+
+    private func projectedProgress(at uptime: TimeInterval) -> Double {
+        guard !progressInterpolationFrozen else { return progress }
+        let elapsed = isPlaying && progressAnchorUptime > 0 ? max(0, uptime - progressAnchorUptime) : 0
+        let correctionElapsed = max(0, uptime - progressCorrectionUptime)
+        let phase = min(max(correctionElapsed / progressCorrectionDuration, 0), 1)
+        let smooth = phase * phase * (3 - 2 * phase)
+        let raw = progressAnchorValue + elapsed + progressCorrection * smooth
+        return min(max(raw, 0), duration > 0 ? duration : max(raw, progressAnchorValue))
+    }
+
+    private func resetProgressInterpolation(to value: Double, itemID: String?, reason: String) {
+        let safe = min(max(value, 0), duration > 0 ? duration : max(value, 0))
+        progress = safe
+        progressAnchorValue = safe
+        progressAnchorUptime = ProcessInfo.processInfo.systemUptime
+        progressCorrection = 0
+        progressCorrectionUptime = progressAnchorUptime
+        progressAnchorItemID = itemID
+        bridge.appendLog("progress interpolation anchor reset reason=\(reason) value=\(String(format: "%.2f", safe))s item=\(itemID ?? "none")")
+    }
+
+    private func applyProgressSnapshot(_ snapshot: Double, seekAcknowledged: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if lastProgressSnapshotUptime > 0 {
+            lastProgressSnapshotIntervalMs = (now - lastProgressSnapshotUptime) * 1000
+            maxProgressSnapshotIntervalMs = max(maxProgressSnapshotIntervalMs, lastProgressSnapshotIntervalMs)
+        }
+        lastProgressSnapshotUptime = now
+        progressSnapshotCount += 1
+
+        if progressInterpolationFrozen && !seekAcknowledged {
+            return
+        }
+
+        let itemID = currentItem?.id
+        let itemChanged = progressAnchorItemID != itemID
+        let safeSnapshot = min(max(snapshot, 0), duration > 0 ? duration : max(snapshot, 0))
+        let displayedBefore = projectedProgress(at: now)
+        if seekAcknowledged || itemChanged || progressAnchorUptime == 0 || !isPlaying {
+            resetProgressInterpolation(to: safeSnapshot, itemID: itemID, reason: seekAcknowledged ? "seekAcknowledged" : (itemChanged ? "itemChangedSnapshot" : "pausedOrInitialSnapshot"))
+            if seekAcknowledged {
+                bridge.appendLog("progress interpolation seek re-anchored target=\(String(format: "%.2f", safeSnapshot))s requestConfirmed=true")
+            }
+            return
+        }
+
+        let delta = safeSnapshot - displayedBefore
+        if abs(delta) > 1.35 {
+            resetProgressInterpolation(to: safeSnapshot, itemID: itemID, reason: "largeSnapshotCorrection delta=\(String(format: "%.2f", delta))")
+            bridge.appendLog("progress interpolation large correction snapped delta=\(String(format: "%.2f", delta))s threshold=1.35s")
+        } else {
+            // Preserve monotonic local motion and absorb small snapshot error
+            // smoothly. The correction is capped so a late/quantized sample
+            // cannot make the playhead jump or run backwards.
+            progressAnchorValue = displayedBefore
+            progressAnchorUptime = now
+            progressCorrection = min(max(delta, -progressCorrectionLimit), progressCorrectionLimit)
+            progressCorrectionUptime = now
+            progressAnchorItemID = itemID
+            progress = displayedBefore
+        }
+    }
+
+    private func tickProgressInterpolation() {
+        guard isPlaying, !progressInterpolationFrozen, progressAnchorUptime > 0 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let value = projectedProgress(at: now)
+        if abs(value - progress) >= 0.005 { progress = value }
+        progressInterpolationTicks += 1
+        if lastInterpolationHeartbeatUptime == 0 { lastInterpolationHeartbeatUptime = now }
+        if now - lastInterpolationHeartbeatUptime >= 15 {
+            bridge.appendLog("progress interpolation heartbeat target=20Hz ticks=\(progressInterpolationTicks) snapshots=\(progressSnapshotCount) lastSnapshotInterval=\(String(format: "%.0f", lastProgressSnapshotIntervalMs))ms maxSnapshotInterval=\(String(format: "%.0f", maxProgressSnapshotIntervalMs))ms frozen=\(progressInterpolationFrozen) playing=\(isPlaying)")
+            lastInterpolationHeartbeatUptime = now
+        }
+    }
+
+    func setProgressInterpolationFrozen(_ frozen: Bool, reason: String) {
+        guard progressInterpolationFrozen != frozen else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if frozen {
+            let settled = projectedProgress(at: now)
+            progress = settled
+            progressAnchorValue = settled
+            progressAnchorUptime = now
+            progressCorrection = 0
+            progressCorrectionUptime = now
+            progressInterpolationFrozen = true
+        } else {
+            progressAnchorValue = progress
+            progressAnchorUptime = now
+            progressCorrection = 0
+            progressCorrectionUptime = now
+            progressInterpolationFrozen = false
+        }
+        bridge.appendLog("progress interpolation frozen=\(frozen) reason=\(reason) anchor=\(String(format: "%.2f", progress))s")
     }
 
     private func applyEnginePlaying(_ payload: [String: AnyCodable], messageType: String) {
@@ -145,7 +261,19 @@ final class Player: ObservableObject {
         let sequence = payload["sequence"]?.intValue ?? 0
         let session = payload["playbackSession"]?.stringValue ?? "missing"
         let previous = isPlaying
-        isPlaying = incoming
+        if previous != incoming {
+            let now = ProcessInfo.processInfo.systemUptime
+            if !progressInterpolationFrozen {
+                let settled = projectedProgress(at: now)
+                progress = settled
+                progressAnchorValue = settled
+                progressAnchorUptime = now
+                progressCorrection = 0
+                progressCorrectionUptime = now
+            }
+            isPlaying = incoming
+            bridge.appendLog("progress interpolation playback anchor state changed previous=\(previous) incoming=\(incoming) progress=\(String(format: "%.2f", progress))s")
+        }
         let signature = "\(messageType)|\(source)|\(instanceType)|\(incoming)|\(session)|\(sequence)"
         if previous != incoming || lastAppliedPlaybackDiagnostic.isEmpty ||
             lastAppliedPlaybackDiagnostic.components(separatedBy: "|").prefix(3).joined(separator: "|") != "\(messageType)|\(source)|\(instanceType)" {
@@ -156,6 +284,7 @@ final class Player: ObservableObject {
 
     func appendPlaybackDiagnostics(reason: String) {
         bridge.appendLog("health Player.shared reason=\(reason) isPlaying=\(isPlaying) progress=\(progress) duration=\(duration) session=\(lastPlaybackSession ?? "none") sequence=\(lastPlaybackSequence) lastApply=\(lastAppliedPlaybackDiagnostic)")
+        bridge.appendLog("health progress interpolation target=20Hz ticks=\(progressInterpolationTicks) snapshots=\(progressSnapshotCount) lastSnapshotInterval=\(String(format: "%.0f", lastProgressSnapshotIntervalMs))ms maxSnapshotInterval=\(String(format: "%.0f", maxProgressSnapshotIntervalMs))ms frozen=\(progressInterpolationFrozen) anchor=\(String(format: "%.2f", progressAnchorValue))s")
         let center = MPRemoteCommandCenter.shared()
         let commands: [(String, MPRemoteCommand)] = [
             ("skipForward", center.skipForwardCommand),
@@ -207,6 +336,8 @@ final class Player: ObservableObject {
         queue = items
         queuePosition = min(max(startIndex, 0), items.count - 1)
         currentItem = items[queuePosition]
+        duration = currentItem?.durationSeconds ?? 0
+        resetProgressInterpolation(to: 0, itemID: currentItem?.id, reason: "playSongs")
         isShuffled = shuffle ?? isShuffled
         bridge.playQueue(ids: items.map(\.id), startIndex: queuePosition, shuffle: isShuffled, targetID: currentItem?.id)
         showNowPlaying = true
@@ -217,6 +348,8 @@ final class Player: ObservableObject {
         queue = []
         queuePosition = 0
         currentItem = MusicItem(id: station.id, type: "stations", title: station.name, artworkURL: station.artworkURL)
+        duration = 0
+        resetProgressInterpolation(to: 0, itemID: currentItem?.id, reason: "playStation")
         bridge.playStation(station.id)
         showNowPlaying = true
         publishNowPlaying()
@@ -240,7 +373,7 @@ final class Player: ObservableObject {
         bridge.jumpTo(index)
         queuePosition = index
         currentItem = queue[index]
-        progress = 0
+        resetProgressInterpolation(to: 0, itemID: currentItem?.id, reason: "jumpToQueue")
         showNowPlaying = true
         publishNowPlaying()
     }
