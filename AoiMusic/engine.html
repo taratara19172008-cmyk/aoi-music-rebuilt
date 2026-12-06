@@ -17,12 +17,12 @@
 'use strict';
 
 /*
- * AoiMusic Engine 109.22
+ * AoiMusic Engine 109.23
  * Playback invariants retained: ID-only setQueue, serialized op chain,
  * mutually-exclusive queue mutation, one preview repair, fail-closed recovery.
  */
 (() => {
-  const ENGINE_VERSION = '109.22';
+  const ENGINE_VERSION = '109.23';
   const CONFIG = Object.assign({ developerToken: '', relayBase: '', storefront: 'cn', relayEnabled: false }, window.AOI_CONFIG || {});
   const HEAD_WINDOW = 1;
   const COMPLETION_GAP_MS = 300;
@@ -44,6 +44,18 @@
     initStage: 'idle',
     initDetail: '',
     listenersInstalled: false,
+    eventBindings: Object.create(null),
+    eventBindingFailures: 0,
+    eventCallbackFailures: 0,
+    lastEventName: '',
+    lastEventAt: 0,
+    progressPoll: { ticks: 0, lastAt: 0, lastIntervalMs: 0, maxIntervalMs: 0, hiddenTicks: 0, lastLogAt: 0 },
+    bridgePosts: { success: 0, failed: 0, lastType: '', lastAt: 0, lastError: '' },
+    lastSnapshot: { type: '', source: '', stateSource: '', isPlaying: null, sequence: 0, at: 0 },
+    instanceIsPlayingType: 'unknown',
+    instanceIsPlayingValue: null,
+    lastEffectivePlaybackSource: 'not-yet-observed',
+    mediaSessionActions: Object.create(null),
     isAuthorized: false,
     storefront: CONFIG.storefront || 'cn',
     musicUserToken: null,
@@ -78,6 +90,7 @@
     progressInferenceActive: false,
     lastPlaybackSource: '',
     lastPlaybackValue: null,
+    lastLoggedInstancePlayingType: '',
     lastPlaybackTimeSource: '',
     lastPlaybackDurationSource: '',
     lastPlaybackConflict: '',
@@ -92,9 +105,27 @@
   };
 
   const send = (type, payload = {}) => {
+    const stats = state.bridgePosts;
     try {
-      window.webkit?.messageHandlers?.aoi?.postMessage({ generation: window.__aoiBridgeGeneration || '', type, version: ENGINE_VERSION, ...payload });
-    } catch (error) { console.error('[AoiMusic] bridge post failed', type, error); }
+      const handler = window.webkit?.messageHandlers?.aoi;
+      if (!handler || typeof handler.postMessage !== 'function') {
+        throw new Error('window.webkit.messageHandlers.aoi unavailable');
+      }
+      handler.postMessage({ generation: window.__aoiBridgeGeneration || '', type, version: ENGINE_VERSION, ...payload });
+      stats.success += 1;
+      stats.lastType = String(type);
+      stats.lastAt = Date.now();
+      stats.lastError = '';
+      return true;
+    } catch (error) {
+      stats.failed += 1;
+      stats.lastType = String(type);
+      stats.lastAt = Date.now();
+      stats.lastError = String(error?.message || error);
+      // Do not call log() here: it uses send() and would recurse on failure.
+      console.error('[AoiMusic] bridge post failed', type, stats.lastError, 'failures=', stats.failed);
+      return false;
+    }
   };
 
   const log = (message, extra = {}) => {
@@ -359,25 +390,49 @@
 
   const enginePlaying = ({ observeProgress = false, currentTime = null } = {}) => {
     const music = state.music;
-    if (!music) return false;
+    if (!music) {
+      state.lastEffectivePlaybackSource = 'MusicKit instance unavailable';
+      return false;
+    }
 
     const player = music.player;
-    const instanceValue = typeof music.isPlaying === 'boolean' ? !!music.isPlaying : null;
-    const playerValue = typeof player?.isPlaying === 'boolean' ? !!player.isPlaying : null;
+    let instanceRaw;
+    let instanceReadError = '';
+    try { instanceRaw = music.isPlaying; }
+    catch (error) { instanceReadError = String(error?.message || error); }
+    const instanceType = instanceReadError ? 'getter-threw' : (instanceRaw === null ? 'null' : typeof instanceRaw);
+    // Match the real-device-verified 109.21 API surface exactly: the instance
+    // value is interpreted by JavaScript truthiness, not restricted to typeof
+    // === 'boolean'. Some MusicKit builds expose a truthy non-Boolean value.
+    const instanceValue = instanceReadError || instanceRaw === undefined || instanceRaw === null
+      ? null
+      : !!instanceRaw;
+    state.instanceIsPlayingType = instanceType;
+    state.instanceIsPlayingValue = instanceValue;
+    if (instanceReadError) {
+      log(`MusicKit instance isPlaying getter failed: ${instanceReadError}`);
+    }
+
+    let playerRaw;
+    let playerReadError = '';
+    try { playerRaw = player?.isPlaying; }
+    catch (error) { playerReadError = String(error?.message || error); }
+    const playerValue = playerReadError || playerRaw === undefined || playerRaw === null ? null : !!playerRaw;
     const playbackStateValue = playbackStateAsBoolean(player?.playbackState);
 
     const selectedSource = instanceValue !== null
-      ? 'MusicKit instance.isPlaying'
+      ? 'MusicKit instance.isPlaying (truthiness)'
       : playerValue !== null
-        ? 'MusicKit.Player.isPlaying'
+        ? 'MusicKit.Player.isPlaying fallback'
         : playbackStateValue !== null
-          ? 'MusicKit.Player.playbackState'
+          ? 'MusicKit.Player.playbackState fallback'
           : 'no-state-source';
     const selectedValue = instanceValue ?? playerValue ?? playbackStateValue ?? false;
-    if (selectedSource !== state.lastPlaybackSource || selectedValue !== state.lastPlaybackValue) {
+    if (selectedSource !== state.lastPlaybackSource || selectedValue !== state.lastPlaybackValue || instanceType !== state.lastLoggedInstancePlayingType) {
       state.lastPlaybackSource = selectedSource;
       state.lastPlaybackValue = selectedValue;
-      log(`playback state source selected path=${selectedSource} isPlaying=${selectedValue}`);
+      state.lastLoggedInstancePlayingType = instanceType;
+      log(`playback state source selected path=${selectedSource} instanceType=${instanceType} instanceValue=${instanceValue} playerValue=${playerValue} playbackStateValue=${playbackStateValue} isPlaying=${selectedValue}`);
     }
 
     const sourceValues = [
@@ -396,16 +451,19 @@
       state.lastPlaybackConflict = '';
     }
 
+    // This observation is deliberately also called by playbackTimeDidChange,
+    // not only by setInterval: WebKit can heavily throttle hidden WKWebView timers.
     if (observeProgress && Number.isFinite(Number(currentTime))) {
       observePlaybackProgress(currentItemId(), Math.max(0, Number(currentTime)));
     }
 
-    const progressSignalFresh = state.progressAdvancing && (Date.now() - state.progressAdvancingAt) <= 1500;
+    const progressSignalFresh = state.progressAdvancing && (Date.now() - state.progressAdvancingAt) <= 2500;
     if (selectedValue === false && progressSignalFresh) {
       if (!state.progressInferenceActive) {
-        log(`playback state contradiction: ${selectedSource} reports false but currentPlaybackTime is continuously advancing; reporting playing item=${currentItemId()} time=${Number(currentTime ?? playbackTime()).toFixed(2)}s`);
+        log(`playback state contradiction: ${selectedSource} reports false but event/poll currentPlaybackTime is continuously advancing; reporting playing item=${currentItemId()} time=${Number(currentTime ?? playbackTime()).toFixed(2)}s`);
       }
       state.progressInferenceActive = true;
+      state.lastEffectivePlaybackSource = 'continuous currentPlaybackTime advance (contradiction override)';
       return true;
     }
 
@@ -413,6 +471,7 @@
       state.progressInferenceActive = false;
       log('playback state progress inference cleared: forward progress signal is no longer fresh');
     }
+    state.lastEffectivePlaybackSource = selectedSource;
     return selectedValue;
   };
 
@@ -452,7 +511,7 @@
     return 0;
   };
 
-  const sendState = () => {
+  const sendState = (snapshotSource = 'manual-state') => {
     if (!state.music || !state.ready) return;
     const player = state.music.player;
     const item = currentItem();
@@ -463,11 +522,22 @@
     const shuffleRaw = state.music.shuffleMode ?? player?.shuffleMode;
     const isPlaying = enginePlaying();
     syncMediaSessionPlaybackState(isPlaying);
+    state.lastSnapshot = {
+      type: 'state',
+      source: snapshotSource,
+      stateSource: state.lastEffectivePlaybackSource,
+      isPlaying,
+      sequence: state.playbackSequence + 1,
+      at: Date.now()
+    };
     send('state', {
       playbackSession: state.playbackSession,
       sequence: nextPlaybackSequence(),
       isPlaying,
-      playbackState: player?.playbackState,
+      stateSource: state.lastEffectivePlaybackSource,
+      instanceIsPlayingType: state.instanceIsPlayingType,
+      instanceIsPlaying: state.instanceIsPlayingValue,
+      playbackState: player?.playbackState ?? null,
       repeatMode: appRepeat,
       shuffleMode: !!shuffleRaw && Number(shuffleRaw) !== 0,
       queuePosition: logicalPosition,
@@ -486,7 +556,14 @@
     if (!id) return;
     const changed = state.lastItemId !== id;
     state.lastItemId = id;
-    if (changed) { state.previewCandidate = null; state.healAwaiting = null; }
+    if (changed) {
+      state.previewCandidate = null;
+      state.healAwaiting = null;
+      state.progressObservation = null;
+      state.progressAdvancing = false;
+      state.progressAdvancingAt = 0;
+      state.progressInferenceActive = false;
+    }
     const attrs = item.attributes || {};
     const artwork = attrs.artwork?.url || item.artwork?.url || '';
     const artworkURL = artwork.replace('{w}', '1200').replace('{h}', '1200').replace('{f}', 'jpg');
@@ -970,7 +1047,93 @@
     return true;
   });
 
-  const healthCheck = nonce => send('pong', { nonce: String(nonce || ''), ready: !!state.ready, authorized: !!state.music?.isAuthorized, storefront: state.storefront });
+  const healthDiagnostics = () => {
+    const bindings = {};
+    for (const [name, record] of Object.entries(state.eventBindings)) {
+      bindings[name] = {
+        owner: record.owner,
+        key: record.key,
+        installed: !!record.installed,
+        count: Number(record.count || 0),
+        attempts: Number(record.attempts || 0),
+        lastAt: Number(record.lastAt || 0),
+        error: record.error || '',
+        callbackError: record.callbackError || ''
+      };
+    }
+    const guard = window.__aoiMediaSessionGuard || {};
+    return {
+      listenerSetComplete: !!state.listenersInstalled,
+      eventBindingFailures: state.eventBindingFailures,
+      eventCallbackFailures: state.eventCallbackFailures,
+      lastEventName: state.lastEventName,
+      lastEventAt: state.lastEventAt,
+      eventBindings: bindings,
+      polling: {
+        targetIntervalMs: 500,
+        ticks: state.progressPoll.ticks,
+        lastIntervalMs: state.progressPoll.lastIntervalMs,
+        maxIntervalMs: state.progressPoll.maxIntervalMs,
+        hiddenTicks: state.progressPoll.hiddenTicks,
+        lastAt: state.progressPoll.lastAt,
+        documentHidden: !!document.hidden
+      },
+      playback: {
+        source: state.lastEffectivePlaybackSource,
+        instanceIsPlayingType: state.instanceIsPlayingType,
+        instanceIsPlaying: state.instanceIsPlayingValue,
+        selectedValue: state.lastPlaybackValue,
+        progressAdvancing: state.progressAdvancing,
+        progressInferenceActive: state.progressInferenceActive,
+        lastSnapshot: state.lastSnapshot
+      },
+      bridge: {
+        postSuccess: state.bridgePosts.success,
+        postFailures: state.bridgePosts.failed,
+        lastType: state.bridgePosts.lastType,
+        lastAt: state.bridgePosts.lastAt,
+        lastError: state.bridgePosts.lastError
+      },
+      mediaSession: {
+        actionRegistrations: Object.fromEntries(Object.entries(state.mediaSessionActions).map(([name, record]) => [name, {
+          attempts: Number(record.attempts || 0),
+          succeeded: Number(record.succeeded || 0),
+          failed: Number(record.failed || 0),
+          lastResult: record.lastResult || 'never',
+          lastReason: record.lastReason || '',
+          lastAt: Number(record.lastAt || 0),
+          lastError: record.lastError || ''
+        }]))
+      },
+      mediaSessionGuard: {
+        installed: !!guard.installed,
+        source: guard.source || 'unavailable',
+        installAttempts: Number(guard.installAttempts || 0),
+        installError: guard.installError || '',
+        blockedAttempts: guard.blockedAttempts || {},
+        actions: guard.actions || {},
+        reportFailures: Number(guard.reportFailures || 0)
+      }
+    };
+  };
+
+  const healthCheck = nonce => {
+    // Explicit user-requested self-check may retry failed subscriptions and
+    // the MediaSession interposition. This is diagnostic repair only: it does
+    // not touch playback, seek, queue or authorization state.
+    if (state.ready && state.music && !state.listenersInstalled) installEvents();
+    if (state.ready && !window.__aoiMediaSessionGuard?.installed) {
+      try { window.__aoiInstallMediaSessionGuard?.('healthCheck'); }
+      catch (error) { log(`MediaSession guard healthCheck retry failed: ${error?.message || error}`); }
+    }
+    return send('pong', {
+      nonce: String(nonce || ''),
+      ready: !!state.ready,
+      authorized: !!state.music?.isAuthorized,
+      storefront: state.storefront,
+      diagnostics: healthDiagnostics()
+    });
+  };
   const foreground = active => {
     const nativeActive = !!active;
     state.nativeForeground = nativeActive;
@@ -1067,7 +1230,7 @@
     void rebuildCurrentQueueForPreview(id);
   };
 
-  const sendProgress = (allowPreviewObservation = true, currentTimeOverride = null, seekAcknowledged = false, observeProgress = false) => {
+  const sendProgress = (allowPreviewObservation = true, currentTimeOverride = null, seekAcknowledged = false, observeProgress = false, snapshotSource = 'manual') => {
     if (!state.ready || !state.music) return;
     const item = currentItem();
     const exp = catalogDuration(item);
@@ -1078,6 +1241,14 @@
     const duration = asset || exp;
     const isPlaying = enginePlaying({ observeProgress, currentTime });
     state.lastProgressAt = Date.now();
+    state.lastSnapshot = {
+      type: 'progress',
+      source: snapshotSource,
+      stateSource: state.lastEffectivePlaybackSource,
+      isPlaying,
+      sequence: state.playbackSequence + 1,
+      at: state.lastProgressAt
+    };
     syncMediaSessionPlaybackState(isPlaying);
     send('progress', {
       playbackSession: state.playbackSession,
@@ -1087,6 +1258,10 @@
       assetDuration: asset,
       catalogDuration: exp,
       isPlaying,
+      stateSource: state.lastEffectivePlaybackSource,
+      instanceIsPlayingType: state.instanceIsPlayingType,
+      instanceIsPlaying: state.instanceIsPlayingValue,
+      snapshotSource,
       seekAcknowledged
     });
     if (allowPreviewObservation) previewHealTick();
@@ -1094,32 +1269,96 @@
 
   const installProgressPolling = () => {
     if (state.progressTimer) clearInterval(state.progressTimer);
+    state.progressPoll = { ticks: 0, lastAt: 0, lastIntervalMs: 0, maxIntervalMs: 0, hiddenTicks: 0, lastLogAt: Date.now() };
     state.progressTimer = setInterval(() => {
       if (!state.ready || !state.music || !currentItem()) return;
-      // Read-only snapshot: includes playing/paused state even if the event
-      // subscription did not fire. No play, pause, seek or queue method runs here.
-      sendProgress(false, null, false, true);
+      const now = Date.now();
+      const poll = state.progressPoll;
+      if (poll.lastAt > 0) {
+        poll.lastIntervalMs = now - poll.lastAt;
+        poll.maxIntervalMs = Math.max(poll.maxIntervalMs, poll.lastIntervalMs);
+      }
+      poll.lastAt = now;
+      poll.ticks += 1;
+      if (document.hidden || !state.foreground || !state.nativeForeground) poll.hiddenTicks += 1;
+      // This remains a read-only fallback, never a playback watchdog. Its real
+      // cadence is measured because hidden WKWebView timers may be throttled.
+      sendProgress(false, null, false, true, 'poll:500ms');
+      if (now - poll.lastLogAt >= 10000) {
+        log(`progress poll heartbeat target=500ms actualLast=${poll.lastIntervalMs}ms actualMax=${poll.maxIntervalMs}ms ticks=${poll.ticks} hiddenTicks=${poll.hiddenTicks} documentHidden=${document.hidden}`);
+        poll.lastLogAt = now;
+      }
     }, 500);
-    log('read-only playback state/progress polling installed interval=500ms');
+    log('read-only playback state/progress polling installed targetInterval=500ms; actual hidden cadence measured per tick');
+  };
+
+  const resetProgressInference = reason => {
+    state.progressObservation = null;
+    state.progressAdvancing = false;
+    state.progressAdvancingAt = 0;
+    if (state.progressInferenceActive) log(`playback progress inference reset reason=${reason}`);
+    state.progressInferenceActive = false;
   };
 
   const installEvents = () => {
-    if (state.listenersInstalled || !state.music) return;
-    state.listenersInstalled = true;
+    if (state.listenersInstalled || !state.music) return state.listenersInstalled;
     const events = window.MusicKit?.Events || {};
     const bind = (name, callback) => {
       const key = events[name] || name;
+      if (state.eventBindings[name]?.installed) return true;
+      const record = state.eventBindings[name] || { owner: 'MusicKit instance', key: String(key), installed: false, count: 0, lastAt: 0, error: '' };
+      record.owner = 'MusicKit instance';
+      record.key = String(key);
+      record.attempts = (record.attempts || 0) + 1;
       try {
         if (typeof state.music.addEventListener !== 'function') throw new Error('MusicKit instance has no addEventListener');
-        state.music.addEventListener(key, callback);
-        log(`event listener installed owner=MusicKit instance name=${name} key=${String(key)}`);
+        const wrapped = event => {
+          record.count += 1;
+          record.lastAt = Date.now();
+          state.lastEventName = name;
+          state.lastEventAt = record.lastAt;
+          try { callback(event); }
+          catch (error) {
+            state.eventCallbackFailures += 1;
+            record.callbackError = String(error?.message || error);
+            log(`event callback failed owner=MusicKit instance name=${name} count=${state.eventCallbackFailures}: ${record.callbackError}`);
+          }
+        };
+        state.music.addEventListener(key, wrapped);
+        record.installed = true;
+        record.error = '';
+        state.eventBindings[name] = record;
+        log(`event binding result owner=MusicKit instance name=${name} key=${String(key)} result=success`);
+        return true;
       } catch (error) {
-        log(`event listener install failed name=${name} key=${String(key)}: ${error?.message || error}`);
+        record.installed = false;
+        record.error = String(error?.message || error);
+        state.eventBindings[name] = record;
+        state.eventBindingFailures += 1;
+        log(`event binding result owner=MusicKit instance name=${name} key=${String(key)} result=failed failures=${state.eventBindingFailures} error=${record.error}`);
+        return false;
       }
     };
-    bind('playbackTimeDidChange', () => sendProgress());
-    bind('playbackStateDidChange', () => { installMediaSessionActions('playbackStateDidChange'); sendState(); sendProgress(); });
-    bind('nowPlayingItemDidChange', () => { installMediaSessionActions('nowPlayingItemDidChange'); sendItem(currentItem()); void topUpQueue(); });
+
+    bind('playbackTimeDidChange', () => sendProgress(true, null, false, true, 'event:playbackTimeDidChange'));
+    bind('playbackStateDidChange', () => {
+      installMediaSessionActions('playbackStateDidChange');
+      let instanceSaysPlaying = null;
+      try { instanceSaysPlaying = state.music ? !!state.music.isPlaying : null; }
+      catch (error) { log(`playbackStateDidChange instance isPlaying getter failed: ${error?.message || error}`); }
+      // A genuine state-change event that says paused must immediately clear
+      // stale forward-progress evidence. Otherwise a recently advancing sample
+      // could incorrectly keep the UI in playing state after the user pauses.
+      if (instanceSaysPlaying === false) resetProgressInference('playbackStateDidChange instance=false');
+      sendState('event:playbackStateDidChange');
+      sendProgress(true, null, false, instanceSaysPlaying === true, 'event:playbackStateDidChange');
+    });
+    bind('nowPlayingItemDidChange', () => {
+      installMediaSessionActions('nowPlayingItemDidChange');
+      sendItem(currentItem());
+      sendProgress(false, null, false, true, 'event:nowPlayingItemDidChange');
+      void topUpQueue();
+    });
     bind('queueItemsDidChange', () => { sendState(); void topUpQueue(); });
     bind('authorizationStatusDidChange', () => authSnapshot('authorizationStatusDidChange'));
     bind('mediaPlaybackError', event => {
@@ -1132,9 +1371,20 @@
     document.addEventListener('encrypted', mediaKeyLog, true);
     document.addEventListener('webkitneedkey', mediaKeyLog, true);
     bind('playbackTargetAvailableDidChange', event => log(`playback target changed ${JSON.stringify(event || {})}`));
+
+    const required = ['playbackTimeDidChange', 'playbackStateDidChange', 'nowPlayingItemDidChange'];
+    const installed = required.filter(name => state.eventBindings[name]?.installed).length;
+    state.listenersInstalled = installed === required.length;
+    log(`event binding summary required=${installed}/${required.length} totalFailures=${state.eventBindingFailures} listenerSetComplete=${state.listenersInstalled}`);
+    return state.listenersInstalled;
   };
 
   const installMediaSessionActions = (reason = 'unspecified') => {
+    // EngineBridge installs this guard at WKUserScript documentStart, before
+    // MusicKit's script can configure its Media Session. Retry here if the API
+    // did not exist at documentStart; the guard blocks future seek handler adds.
+    try { window.__aoiInstallMediaSessionGuard?.(`engine:${reason}`); }
+    catch (error) { log(`MediaSession guard retry failed reason=${reason}: ${error?.message || error}`); }
     const mediaSession = navigator.mediaSession;
     if (!mediaSession || typeof mediaSession.setActionHandler !== 'function') {
       log(`MediaSession unavailable reason=${reason}; native MPRemoteCommandCenter remains active`);
@@ -1142,12 +1392,24 @@
     }
 
     const set = (action, handler) => {
+      const record = state.mediaSessionActions[action] || { attempts:0, succeeded:0, failed:0, lastResult:'never', lastReason:'', lastAt:0, lastError:'' };
+      record.attempts += 1;
+      record.lastReason = reason;
+      record.lastAt = Date.now();
       try {
         mediaSession.setActionHandler(action, handler);
+        record.succeeded += 1;
+        record.lastResult = handler ? 'installed' : 'cleared';
+        record.lastError = '';
+        state.mediaSessionActions[action] = record;
         log(`MediaSession registration result reason=${reason} action=${action} result=success handler=${handler ? 'installed' : 'cleared'}`);
         return true;
       } catch (error) {
-        log(`MediaSession registration result reason=${reason} action=${action} result=failed handler=${handler ? 'installed' : 'cleared'} error=${error?.message || error}`);
+        record.failed += 1;
+        record.lastResult = 'failed';
+        record.lastError = String(error?.message || error);
+        state.mediaSessionActions[action] = record;
+        log(`MediaSession registration result reason=${reason} action=${action} result=failed handler=${handler ? 'installed' : 'cleared'} error=${record.lastError}`);
         return false;
       }
     };
@@ -1216,10 +1478,10 @@
           state.initializing = false;
           state.lastError = null;
           installMediaSessionActions('configureComplete');
-          reportInit('ready', 'configure resolved; MusicKit instance validated; event listeners installed');
+          reportInit('ready', `configure resolved; MusicKit instance validated; required event listeners ${state.listenersInstalled ? 'installed' : 'partially failed'}`);
           authSnapshot('configure');
           send('boot', { version: ENGINE_VERSION, ready: true });
-          send('ready', { version: ENGINE_VERSION, ready: true });
+          send('ready', { version: ENGINE_VERSION, ready: true, listenersInstalled: state.listenersInstalled });
           sendState();
           sendAuth();
 

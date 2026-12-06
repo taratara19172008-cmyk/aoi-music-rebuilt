@@ -55,6 +55,7 @@ final class Player: ObservableObject {
     private var lastLoggedNowPlayingState: Bool?
     private var lastPlaybackSequence = 0
     private var lastPlaybackSession: String?
+    private var lastAppliedPlaybackDiagnostic = ""
     private var lastWidgetArtworkURL: URL?
     private var lockScreenArtworkURL: URL?
     private var widgetArtworkTask: Task<Void, Never>?
@@ -83,11 +84,7 @@ final class Player: ObservableObject {
             if isAuthorized { Task { await refreshLibrary() } }
         case "state":
             guard acceptPlaybackSequence(payload) else { break }
-            if let enginePlaying = payload["isPlaying"]?.boolValue {
-                isPlaying = enginePlaying
-            } else {
-                isPlaying = string("playbackState").lowercased() == "playing"
-            }
+            applyEnginePlaying(payload, messageType: message.type)
             if let mode = payload["repeatMode"]?.intValue { repeatMode = min(max(mode, 0), 2) }
             if let value = payload["shuffleMode"]?.boolValue { isShuffled = value }
             if let value = payload["queuePosition"]?.intValue { queuePosition = min(max(value, 0), max(queue.count - 1, 0)) }
@@ -102,7 +99,7 @@ final class Player: ObservableObject {
             guard acceptPlaybackSequence(payload) else { break }
             progress = max(0, number("currentTime"))
             if number("duration") > 0 { duration = number("duration") }
-            if let enginePlaying = payload["isPlaying"]?.boolValue { isPlaying = enginePlaying }
+            applyEnginePlaying(payload, messageType: message.type)
             if bool("seekAcknowledged") { seekCompletionToken &+= 1 }
             checkPreviewClip(catalogDuration: number("catalogDuration"), assetDuration: number("assetDuration"))
             // The progress snapshot carries the engine's authoritative playing
@@ -122,6 +119,56 @@ final class Player: ObservableObject {
         case "previewExhausted": handlePreviewExhausted(message)
         default: break
         }
+    }
+
+    private func applyEnginePlaying(_ payload: [String: AnyCodable], messageType: String) {
+        let incoming: Bool
+        if let engineValue = payload["isPlaying"]?.boolValue {
+            incoming = engineValue
+        } else if let instanceValue = payload["instanceIsPlaying"]?.boolValue {
+            incoming = instanceValue
+            bridge.appendLog("Player isPlaying fallback source=instanceIsPlaying type=\(messageType) value=\(incoming)")
+        } else if let rawPlaybackState = payload["playbackState"]?.stringValue {
+            incoming = rawPlaybackState.lowercased() == "playing"
+            bridge.appendLog("Player isPlaying fallback source=playbackState type=\(messageType) raw=\(rawPlaybackState) value=\(incoming)")
+        } else if let rawPlaybackState = payload["playbackState"]?.intValue {
+            incoming = rawPlaybackState == 2
+            bridge.appendLog("Player isPlaying fallback source=playbackState type=\(messageType) raw=\(rawPlaybackState) value=\(incoming)")
+        } else {
+            let rawType = payload["isPlaying"].map { String(reflecting: type(of: $0.value)) } ?? "missing"
+            bridge.appendLog("Player invalid isPlaying payload; retaining previous value type=\(messageType) rawType=\(rawType) stateSource=\(payload["stateSource"]?.stringValue ?? "missing")")
+            return
+        }
+        let source = payload["stateSource"]?.stringValue ?? "unknown"
+        let instanceType = payload["instanceIsPlayingType"]?.stringValue ?? "unknown"
+        let sequence = payload["sequence"]?.intValue ?? 0
+        let session = payload["playbackSession"]?.stringValue ?? "missing"
+        let previous = isPlaying
+        isPlaying = incoming
+        let signature = "\(messageType)|\(source)|\(instanceType)|\(incoming)|\(session)|\(sequence)"
+        if previous != incoming || lastAppliedPlaybackDiagnostic.isEmpty ||
+            lastAppliedPlaybackDiagnostic.components(separatedBy: "|").prefix(3).joined(separator: "|") != "\(messageType)|\(source)|\(instanceType)" {
+            bridge.appendLog("Player.isPlaying assigned type=\(messageType) value=\(incoming) previous=\(previous) source=\(source) instanceType=\(instanceType) session=\(session) sequence=\(sequence)")
+        }
+        lastAppliedPlaybackDiagnostic = signature
+    }
+
+    func appendPlaybackDiagnostics(reason: String) {
+        bridge.appendLog("health Player.shared reason=\(reason) isPlaying=\(isPlaying) progress=\(progress) duration=\(duration) session=\(lastPlaybackSession ?? "none") sequence=\(lastPlaybackSequence) lastApply=\(lastAppliedPlaybackDiagnostic)")
+        let center = MPRemoteCommandCenter.shared()
+        let commands: [(String, MPRemoteCommand)] = [
+            ("skipForward", center.skipForwardCommand),
+            ("skipBackward", center.skipBackwardCommand),
+            ("seekForward", center.seekForwardCommand),
+            ("seekBackward", center.seekBackwardCommand),
+            ("changePlaybackPosition", center.changePlaybackPositionCommand),
+            ("play", center.playCommand),
+            ("pause", center.pauseCommand),
+            ("nextTrack", center.nextTrackCommand),
+            ("previousTrack", center.previousTrackCommand)
+        ]
+        let summary = commands.map { "\($0.0)=\($0.1.isEnabled)" }.joined(separator: " ")
+        bridge.appendLog("health Native MPRemoteCommandCenter reason=\(reason) \(summary)")
     }
 
     private func acceptPlaybackSequence(_ payload: [String: AnyCodable]) -> Bool {

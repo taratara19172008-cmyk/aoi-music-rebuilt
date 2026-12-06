@@ -82,6 +82,120 @@ final class EngineBridge: NSObject, ObservableObject, WKScriptMessageHandler, WK
           const report = (kind, detail) => {
             try { window.webkit?.messageHandlers?.aoi?.postMessage({generation:window.__aoiBridgeGeneration,type:'jsdialog',kind,detail:String(detail||'')}); } catch (_) {}
           };
+
+          // Interpose on the MediaSession API at documentStart, before the
+          // external MusicKit script can advertise seekbackward/seekforward/
+          // seekto actions to WebKit's Lock Screen media session.
+          const mediaSessionGuard = window.__aoiMediaSessionGuard = window.__aoiMediaSessionGuard || {
+            installed:false, source:'WKUserScript@documentStart', installAttempts:0,
+            installError:'', blockedAttempts:{}, actions:{}, reportFailures:0
+          };
+          const reportMediaSessionGuard = detail => {
+            try {
+              window.webkit?.messageHandlers?.aoi?.postMessage({generation:window.__aoiBridgeGeneration,type:'mediaSessionGuardLog',message:'MediaSession guard '+String(detail)});
+            } catch (_) { mediaSessionGuard.reportFailures = (mediaSessionGuard.reportFailures||0)+1; }
+          };
+          const installMediaSessionGuard = reason => {
+            mediaSessionGuard.installAttempts = (mediaSessionGuard.installAttempts||0)+1;
+            const session = navigator.mediaSession;
+            if (!session || typeof session.setActionHandler !== 'function') {
+              mediaSessionGuard.installError = 'navigator.mediaSession.setActionHandler unavailable';
+              reportMediaSessionGuard('install unavailable reason='+reason+' error='+mediaSessionGuard.installError);
+              return false;
+            }
+            let owner = session;
+            while (owner && !Object.prototype.hasOwnProperty.call(owner, 'setActionHandler')) owner = Object.getPrototypeOf(owner);
+            if (!owner) owner = session;
+            const original = session.setActionHandler;
+            if (original && original.__aoiMediaSessionGuardWrapped === true) {
+              mediaSessionGuard.installed = true;
+              mediaSessionGuard.installError = '';
+              return true;
+            }
+            if (typeof original !== 'function') {
+              mediaSessionGuard.installError = 'setActionHandler is not callable';
+              reportMediaSessionGuard('install failed reason='+reason+' error='+mediaSessionGuard.installError);
+              return false;
+            }
+            const blocked = new Set(['seekbackward','seekforward','seekto']);
+            const wrapped = function(action, handler, ...rest) {
+              const name = String(action);
+              const isBlockedAdd = blocked.has(name) && handler !== null && handler !== undefined;
+              const record = mediaSessionGuard.actions[name] || { attempts:0, blocked:0, cleared:0, installed:0, failures:0, lastResult:'never' };
+              record.attempts += 1;
+              let actualHandler = handler;
+              if (isBlockedAdd) {
+                actualHandler = null;
+                record.blocked += 1;
+                mediaSessionGuard.blockedAttempts[name] = (mediaSessionGuard.blockedAttempts[name]||0)+1;
+              }
+              try {
+                const result = original.call(this, action, actualHandler, ...rest);
+                if (blocked.has(name) && actualHandler == null) record.cleared += 1;
+                else if (actualHandler != null) record.installed += 1;
+                record.lastResult = isBlockedAdd ? 'blocked-and-cleared' : (actualHandler == null ? 'cleared' : 'installed');
+                mediaSessionGuard.actions[name] = record;
+                if (isBlockedAdd) reportMediaSessionGuard('blocked MusicKit registration action='+name+'; cleared at document-start guard');
+                return result;
+              } catch (error) {
+                record.failures += 1;
+                record.lastResult = 'failed: '+String(error?.message||error);
+                mediaSessionGuard.actions[name] = record;
+                reportMediaSessionGuard('registration failed action='+name+' error='+String(error?.message||error)+'; isolated, continuing');
+                // This wrapper is a per-action isolation boundary. Do not let
+                // one unsupported action abort MusicKit's remaining handlers.
+                return undefined;
+              }
+            };
+            wrapped.__aoiMediaSessionGuardWrapped = true;
+            let didInstall = false;
+            try {
+              const descriptor = Object.getOwnPropertyDescriptor(owner, 'setActionHandler');
+              if (!descriptor || descriptor.configurable !== false) {
+                Object.defineProperty(owner, 'setActionHandler', Object.assign({}, descriptor || {}, { value:wrapped, writable:true, configurable:true }));
+                didInstall = session.setActionHandler === wrapped;
+              }
+            } catch (error) { mediaSessionGuard.installError = 'prototype interposition failed: '+String(error?.message||error); }
+            if (!didInstall) {
+              try { Object.defineProperty(session, 'setActionHandler', {value:wrapped, writable:true, configurable:true}); didInstall = session.setActionHandler === wrapped; }
+              catch (error) { mediaSessionGuard.installError = 'instance interposition failed: '+String(error?.message||error); }
+            }
+            mediaSessionGuard.installed = didInstall;
+            mediaSessionGuard.source = didInstall ? ('WKUserScript@'+String(reason||'unknown')) : 'unavailable';
+            if (didInstall) {
+              mediaSessionGuard.installError = '';
+              // Clear handlers which may have been registered before the guard
+              // became available; subsequent registrations are intercepted.
+              for (const action of blocked) {
+                const record = mediaSessionGuard.actions[action] || {attempts:0,blocked:0,cleared:0,installed:0,failures:0,lastResult:'never'};
+                record.attempts += 1;
+                try {
+                  original.call(session, action, null);
+                  record.cleared += 1;
+                  record.lastResult = 'initial-clear-success';
+                  mediaSessionGuard.actions[action] = record;
+                  reportMediaSessionGuard('initial clear result action='+action+' result=success');
+                } catch (error) {
+                  record.failures += 1; record.lastResult = 'initial clear failed: '+String(error?.message||error);
+                  mediaSessionGuard.actions[action] = record;
+                  reportMediaSessionGuard('initial clear result action='+action+' result=failed error='+String(error?.message||error));
+                }
+              }
+              reportMediaSessionGuard('installed source='+mediaSessionGuard.source+' reason='+reason+' blocked=seekbackward,seekforward,seekto');
+            } else {
+              if (!mediaSessionGuard.installError) mediaSessionGuard.installError = 'could not replace setActionHandler';
+              reportMediaSessionGuard('install failed reason='+reason+' error='+mediaSessionGuard.installError);
+            }
+            return didInstall;
+          };
+          window.__aoiInstallMediaSessionGuard = installMediaSessionGuard;
+          try { installMediaSessionGuard('documentStart'); }
+          catch (error) { mediaSessionGuard.installError = String(error?.message||error); reportMediaSessionGuard('install threw '+mediaSessionGuard.installError); }
+          document.addEventListener('DOMContentLoaded', () => {
+            try { if (!mediaSessionGuard.installed) installMediaSessionGuard('DOMContentLoaded'); }
+            catch (error) { mediaSessionGuard.installError = String(error?.message||error); reportMediaSessionGuard('DOMContentLoaded retry threw '+mediaSessionGuard.installError); }
+          }, {once:true});
+
           window.alert = value => { report('alert', value); };
           window.confirm = value => { report('confirm', value); return false; };
           window.prompt = value => { report('prompt', value); return null; };
@@ -340,7 +454,9 @@ final class EngineBridge: NSObject, ObservableObject, WKScriptMessageHandler, WK
             isReady = true
             lastError = nil
             initializationStage = "ready"
-            initializationDetail = "MusicKit configure completed and playback listeners installed"
+            initializationDetail = body["listenersInstalled"] as? Bool == true
+                ? "MusicKit configured; required playback event listeners installed"
+                : "MusicKit configured; required playback event listener binding incomplete, run Health Check and inspect logs"
             if let version = body["version"] as? String { engineVersion = version }
             appendLog("engine ready version=\(engineVersion)")
         case "initStatus":
@@ -355,9 +471,42 @@ final class EngineBridge: NSObject, ObservableObject, WKScriptMessageHandler, WK
             APIClient.shared.setMusicUserToken(musicUserToken)
             appendLog("auth authorized=\(isAuthorized) storefront=\(storefront) mut=\(body["mut"] as? Bool ?? false)")
         case "pong":
+            Player.shared.appendPlaybackDiagnostics(reason: "healthCheck.pong")
+            if let diagnostics = body["diagnostics"] as? [String: Any] {
+                if JSONSerialization.isValidJSONObject(diagnostics),
+                   let data = try? JSONSerialization.data(withJSONObject: diagnostics, options: [.sortedKeys]),
+                   let json = String(data: data, encoding: .utf8) {
+                    appendLog("engine health diagnostics: \(json)")
+                }
+                if let bindings = diagnostics["eventBindings"] as? [String: [String: Any]] {
+                    for name in ["playbackTimeDidChange", "playbackStateDidChange", "nowPlayingItemDidChange"] {
+                        guard let record = bindings[name] else { appendLog("health event binding \(name)=missing"); continue }
+                        appendLog("health event binding \(name) owner=\(record["owner"] ?? "?") installed=\(record["installed"] ?? false) count=\(record["count"] ?? 0) error=\(record["error"] ?? "")")
+                    }
+                }
+                if let polling = diagnostics["polling"] as? [String: Any] {
+                    appendLog("health progress poll target=\(polling["targetIntervalMs"] ?? "?")ms actualLast=\(polling["lastIntervalMs"] ?? "?")ms actualMax=\(polling["maxIntervalMs"] ?? "?")ms hiddenTicks=\(polling["hiddenTicks"] ?? "?")")
+                }
+                if let playback = diagnostics["playback"] as? [String: Any] {
+                    appendLog("health playback source=\(playback["source"] ?? "?") instanceType=\(playback["instanceIsPlayingType"] ?? "?") instanceValue=\(playback["instanceIsPlaying"] ?? "?") progressAdvancing=\(playback["progressAdvancing"] ?? "?")")
+                }
+                if let mediaSession = diagnostics["mediaSession"] as? [String: Any] {
+                    appendLog("health MediaSession action registrations=\(mediaSession["actionRegistrations"] ?? [:])")
+                }
+                if let guardInfo = diagnostics["mediaSessionGuard"] as? [String: Any] {
+                    appendLog("health MediaSession guard installed=\(guardInfo["installed"] ?? false) source=\(guardInfo["source"] ?? "?") installError=\(guardInfo["installError"] ?? "") blockedAttempts=\(guardInfo["blockedAttempts"] ?? [:]) actions=\(guardInfo["actions"] ?? [:])")
+                }
+                if let bridge = diagnostics["bridge"] as? [String: Any] {
+                    appendLog("health bridge postSuccess=\(bridge["postSuccess"] ?? "?") postFailures=\(bridge["postFailures"] ?? "?") lastType=\(bridge["lastType"] ?? "?") lastError=\(bridge["lastError"] ?? "")")
+                }
+            } else {
+                appendLog("engine health pong received without diagnostics table")
+            }
             if let nonce = body["nonce"] as? String, let waiter = pendingPongs.removeValue(forKey: nonce) {
                 waiter.resume(returning: body["ready"] as? Bool == true)
             }
+        case "mediaSessionGuardLog":
+            appendLog(body["message"] as? String ?? "MediaSession guard event")
         case "commandResult":
             appendLog("engine command \(body["method"] ?? "?") success=\(body["success"] ?? false)")
             if body["method"] as? String == "authorize" {
