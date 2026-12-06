@@ -412,7 +412,10 @@ final class EngineBridge: NSObject, ObservableObject, WKScriptMessageHandler, WK
     func pause() { call("pause") }
     func next() { call("next") }
     func prev() { call("prev") }
-    func seek(_ time: Double) { call("seek", args: [time]) }
+    func seek(_ time: Double, requestID: String) {
+        appendLog("Bridge seek request id=\(requestID) target=\(String(format: "%.2f", time))s")
+        call("seek", args: [time, requestID])
+    }
     func jumpTo(_ index: Int) { call("jumpTo", args: [index]) }
     func setRepeat(_ mode: Int) { call("setRepeat", args: [mode]) }
     func setShuffle(_ value: Bool) { call("setShuffle", args: [value]) }
@@ -486,6 +489,12 @@ final class EngineBridge: NSObject, ObservableObject, WKScriptMessageHandler, WK
                 }
                 if let polling = diagnostics["polling"] as? [String: Any] {
                     appendLog("health progress poll target=\(polling["targetIntervalMs"] ?? "?")ms actualLast=\(polling["lastIntervalMs"] ?? "?")ms actualMax=\(polling["maxIntervalMs"] ?? "?")ms hiddenTicks=\(polling["hiddenTicks"] ?? "?")")
+                }
+                if let queue = diagnostics["queue"] as? [String: Any] {
+                    appendLog("health native queue requested=\(queue["requestedCount"] ?? "?") accepted=\(queue["acceptedCount"] ?? "?") dropped=\(queue["droppedCount"] ?? "?") actual=\(queue["actualCount"] ?? "?") verified=\(queue["verified"] ?? false) appQueue=\(queue["appQueueCount"] ?? "?") setQueueCalls=\(queue["setQueueCalls"] ?? "?") lastError=\(queue["lastError"] ?? "")")
+                }
+                if let seeks = diagnostics["seeks"] as? [String: Any] {
+                    appendLog("health seek requests=\(seeks["requests"] ?? "?") actualCalls=\(seeks["actualCalls"] ?? "?") completed=\(seeks["completed"] ?? "?") failed=\(seeks["failed"] ?? "?") lastRequest=\(seeks["lastRequestId"] ?? "?") lastTarget=\(seeks["lastTarget"] ?? "?")")
                 }
                 if let playback = diagnostics["playback"] as? [String: Any] {
                     appendLog("health playback source=\(playback["source"] ?? "?") instanceType=\(playback["instanceIsPlayingType"] ?? "?") instanceValue=\(playback["instanceIsPlaying"] ?? "?") progressAdvancing=\(playback["progressAdvancing"] ?? "?")")

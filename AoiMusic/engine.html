@@ -17,20 +17,18 @@
 'use strict';
 
 /*
- * AoiMusic Engine 109.23
+ * AoiMusic Engine 109.24
  * Playback invariants retained: ID-only setQueue, serialized op chain,
  * mutually-exclusive queue mutation, one preview repair, fail-closed recovery.
  */
 (() => {
-  const ENGINE_VERSION = '109.23';
+  const ENGINE_VERSION = '109.24';
   const CONFIG = Object.assign({ developerToken: '', relayBase: '', storefront: 'cn', relayEnabled: false }, window.AOI_CONFIG || {});
-  const HEAD_WINDOW = 1;
-  const COMPLETION_GAP_MS = 300;
+  const CATALOG_ID_FETCH_LIMIT = 300;
   const APPLE_API_ORIGIN = 'https://api.music.apple.com';
   const RELAY_STORAGE_KEY = 'aoi-relay';
   const PREVIEW_TICK_MS = 700;
   const HEARTBEAT_MS = 12000;
-  const MAX_PLAY_LATER_BATCH = 16;
 
   const state = {
     music: null,
@@ -65,11 +63,8 @@
     setQueueInFlight: 0,
     appQueueIds: [],
     queueSignature: '',
-    queueOffset: 0,
-    queueCursor: 0,
-    pendingTail: [],
-    tailFillScheduled: false,
-    tailFillPromise: null,
+    queueDiagnostics: { setQueueCalls: 0, requestedCount: 0, expectedCount: 0, actualCount: null, acceptedCount: 0, droppedCount: 0, verified: false, lastAt: 0, lastError: '' },
+    seekDiagnostics: { requests: 0, actualCalls: 0, completed: 0, failed: 0, lastRequestId: '', lastTarget: null, lastAt: 0 },
     playbackSequence: 0,
     playbackSession: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
     activeStationId: null,
@@ -490,13 +485,7 @@
   const queueIndex = () => {
     const activeId = currentItemId();
     const logicalIndex = state.appQueueIds.indexOf(activeId);
-    if (logicalIndex >= 0) {
-      if (state.queueCursor !== logicalIndex + 1) {
-        log(`queue cursor reconciled actualItem=${activeId} logicalIndex=${logicalIndex} previousCursor=${state.queueCursor}`);
-        state.queueCursor = logicalIndex + 1;
-      }
-      return logicalIndex;
-    }
+    if (logicalIndex >= 0) return logicalIndex;
 
     if (activeId && state.appQueueIds.length) {
       log(`queue item id is not present in appQueueIds; falling back to MusicKit index id=${activeId}`);
@@ -542,7 +531,6 @@
       shuffleMode: !!shuffleRaw && Number(shuffleRaw) !== 0,
       queuePosition: logicalPosition,
       engineQueuePosition: Number.isFinite(enginePosition) ? enginePosition : logicalPosition,
-      queueOffset: state.queueOffset,
       queueCount: state.appQueueIds.length,
       queueIDs: state.appQueueIds.slice(),
       currentItemId: mediaId(item),
@@ -585,96 +573,123 @@
     return Promise.resolve(promise).then(value => { settled = true; clearTimeout(timer); return value; }, error => { settled = true; clearTimeout(timer); throw error; });
   };
 
+  const readActualQueueCount = queue => {
+    const length = Number(queue?.length);
+    if (Number.isInteger(length) && length >= 0) return length;
+    if (Array.isArray(queue?.items)) return queue.items.length;
+    return null;
+  };
+
   const setQueueID = async ids => {
     if (!Array.isArray(ids) || ids.length === 0) throw new Error('setQueue requires at least one song id');
     const started = performance.now();
     state.setQueueInFlight += 1;
+    state.queueDiagnostics.setQueueCalls += 1;
+    state.queueDiagnostics.expectedCount = ids.length;
+    state.queueDiagnostics.actualCount = null;
+    state.queueDiagnostics.verified = false;
+    state.queueDiagnostics.lastError = '';
     try {
-      // ID-only form is intentional. Never pass data/resources here.
-      const pending = state.music.setQueue({ songs: ids, startPlaying: true });
-      await observePending(pending, 'setQueue', 20000);
-      log(`setQueue settled ${(performance.now() - started).toFixed(0)}ms ids=${ids.length}`);
-    } finally { state.setQueueInFlight = Math.max(0, state.setQueueInFlight - 1); }
+      // ID-only form is intentional. Load the complete queue without starting
+      // playback; verify the native MusicKit queue before issuing play().
+      const pending = state.music.setQueue({ songs: ids, startPlaying: false });
+      const result = await observePending(pending, 'setQueue', 20000);
+      const liveQueue = state.music?.player?.queue || state.music?.queue || result;
+      const actualCount = readActualQueueCount(liveQueue);
+      state.queueDiagnostics.actualCount = actualCount;
+      state.queueDiagnostics.lastAt = Date.now();
+      if (actualCount === null) {
+        throw new Error(`MusicKit queue length unavailable after setQueue expected=${ids.length}; playback suppressed`);
+      }
+      if (actualCount !== ids.length) {
+        throw new Error(`MusicKit queue length mismatch after setQueue expected=${ids.length} actual=${actualCount}; playback suppressed`);
+      }
+      state.queueDiagnostics.verified = true;
+      log(`setQueue verified complete native queue count=${actualCount} ${(performance.now() - started).toFixed(0)}ms; ID-only; startPlaying=false`);
+      return actualCount;
+    } catch (error) {
+      state.queueDiagnostics.lastError = String(error?.message || error);
+      state.queueDiagnostics.verified = false;
+      log(`setQueue full queue failed expected=${ids.length}: ${error?.message || error}`);
+      throw error;
+    } finally {
+      state.setQueueInFlight = Math.max(0, state.setQueueInFlight - 1);
+    }
   };
 
+  // Apple Music Catalog's documented multi-song lookup limit is 300 IDs per
+  // request. This chunking is used only when a full MusicKit setQueue rejects
+  // and we need to identify invalid catalog IDs; it does not window playback.
   const resolveCatalogSongs = async ids => {
     if (!ids.length) return [];
-    const path = `/v1/catalog/${encodeURIComponent(state.storefront)}/songs?ids=${encodeURIComponent(ids.join(','))}`;
-    const response = await window.fetch(path.startsWith('http') ? path : `${APPLE_API_ORIGIN}${path}`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${CONFIG.developerToken}`,
-        ...(state.musicUserToken ? { 'Music-User-Token': state.musicUserToken } : {})
-      }
-    });
-    if (!response.ok) throw new Error(`catalog resolve HTTP ${response.status}`);
-    const json = await response.json();
-    return Array.isArray(json?.data) ? json.data : [];
+    const resolved = [];
+    for (let offset = 0; offset < ids.length; offset += CATALOG_ID_FETCH_LIMIT) {
+      const batch = ids.slice(offset, offset + CATALOG_ID_FETCH_LIMIT);
+      const path = `/v1/catalog/${encodeURIComponent(state.storefront)}/songs?ids=${encodeURIComponent(batch.join(','))}`;
+      const response = await window.fetch(path.startsWith('http') ? path : `${APPLE_API_ORIGIN}${path}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${CONFIG.developerToken}`,
+          ...(state.musicUserToken ? { 'Music-User-Token': state.musicUserToken } : {})
+        }
+      });
+      if (!response.ok) throw new Error(`catalog resolve HTTP ${response.status} batch=${Math.floor(offset / CATALOG_ID_FETCH_LIMIT) + 1} count=${batch.length}`);
+      const json = await response.json();
+      if (Array.isArray(json?.data)) resolved.push(...json.data);
+      log(`catalog ID validation batch=${Math.floor(offset / CATALOG_ID_FETCH_LIMIT) + 1} requested=${batch.length} resolved=${Array.isArray(json?.data) ? json.data.length : 0}`);
+    }
+    return resolved;
   };
 
   const setQueueDroppingBad = async (ids, targetId) => {
-    if (!targetId) throw new Error('target song id is empty');
-    const candidates = ids.filter(Boolean);
-    const target = candidates[0] === targetId ? targetId : targetId;
+    const candidates = (Array.isArray(ids) ? ids : []).map(String).filter(Boolean);
+    if (!targetId || !candidates.includes(String(targetId))) throw new Error(`target song id ${targetId || '(empty)'} is not present in the requested queue`);
+    const targetIndex = candidates.indexOf(String(targetId));
+    const ordered = targetIndex === 0 ? candidates : candidates.slice(targetIndex).concat(candidates.slice(0, targetIndex));
+    let acceptedIDs = ordered;
+    state.queueDiagnostics.requestedCount = ordered.length;
+    state.queueDiagnostics.acceptedCount = 0;
+    state.queueDiagnostics.droppedCount = 0;
+
     try {
-      await setQueueID([target]);
-      return [target];
+      await setQueueID(ordered);
     } catch (firstError) {
-      log(`setQueue target rejected; attempting catalog validation: ${firstError?.message || firstError}`);
-      const tail = candidates.filter(id => id !== target);
-      if (tail.length) {
-        try {
-          const valid = await resolveCatalogSongs(tail);
-          const validIds = new Set(valid.map(mediaId));
-          const filtered = tail.filter(id => validIds.has(id));
-          log(`setQueue dropped ${tail.length - filtered.length} unresolved non-target ids`);
-        } catch (validationError) { log(`tail validation failed: ${validationError?.message || validationError}`); }
-      }
-      throw firstError;
-    }
-  };
-
-  const playLaterResolvedBatch = async ids => {
-    if (!ids.length) return;
-    let resources;
-    try { resources = await resolveCatalogSongs(ids); }
-    catch (error) { log(`playLater catalog batch failed: ${error?.message || error}`); return; }
-    const map = new Map(resources.map(item => [mediaId(item), item]));
-    for (const id of ids) {
-      const resource = map.get(id);
-      if (!resource) { log(`playLater skipped unresolved non-target id=${id}`); continue; }
+      log(`full setQueue rejected; validating all ${ordered.length} IDs before one filtered retry: ${firstError?.message || firstError}`);
       try {
-        // MusicKit JS v3 playLater accepts a resolved MediaItem.
-        await state.music.playLater(resource);
-        await sleep(COMPLETION_GAP_MS);
-      } catch (error) { log(`playLater failed id=${id}: ${error?.message || error}`); }
-    }
-  };
-
-  const topUpQueue = async () => {
-    if (!state.ready || !state.music) return false;
-    if (state.tailFillPromise) {
-      await state.tailFillPromise;
-      return state.pendingTail.length === 0;
-    }
-    if (!state.pendingTail.length) return true;
-
-    state.tailFillScheduled = true;
-    const fillPromise = (async () => {
-      while (state.pendingTail.length) {
-        const batch = state.pendingTail.splice(0, MAX_PLAY_LATER_BATCH);
-        await mutate(() => playLaterResolvedBatch(batch));
+        const resources = await resolveCatalogSongs(ordered);
+        const validIds = new Set(resources.map(mediaId).filter(Boolean));
+        const filtered = ordered.filter(id => validIds.has(id));
+        const dropped = ordered.length - filtered.length;
+        state.queueDiagnostics.acceptedCount = filtered.length;
+        state.queueDiagnostics.droppedCount = dropped;
+        if (!filtered.length || filtered[0] !== String(targetId)) {
+          throw new Error(`queue target could not be validated; target=${targetId} valid=${filtered.length} dropped=${dropped}`);
+        }
+        log(`queue ID validation result requested=${ordered.length} valid=${filtered.length} dropped=${dropped}`);
+        if (filtered.length === ordered.length) {
+          log('catalog validation found every ID; retrying the same complete ID queue once');
+        }
+        await setQueueID(filtered);
+        acceptedIDs = filtered;
+      } catch (retryError) {
+        state.queueDiagnostics.lastError = String(retryError?.message || retryError);
+        log(`queue fail-closed: no playback started because complete queue could not be verified; firstError=${firstError?.message || firstError}; validationOrRetry=${retryError?.message || retryError}`);
+        throw new Error(`Full queue setup failed: ${firstError?.message || firstError}; validated retry failed: ${retryError?.message || retryError}`);
       }
-    })();
-    state.tailFillPromise = fillPromise;
-
-    try {
-      await fillPromise;
-      return state.pendingTail.length === 0;
-    } finally {
-      if (state.tailFillPromise === fillPromise) state.tailFillPromise = null;
-      state.tailFillScheduled = false;
     }
+
+    state.queueDiagnostics.acceptedCount = acceptedIDs.length;
+    state.queueDiagnostics.droppedCount = ordered.length - acceptedIDs.length;
+    // This happens only after the entire native queue has been counted and
+    // verified. Repeat behavior is left to MusicKit's native queue engine.
+    try {
+      await state.music.play();
+      log(`native queue playback started after verification songs=${acceptedIDs.length} first=${acceptedIDs[0]} last=${acceptedIDs[acceptedIDs.length - 1]}`);
+    } catch (error) {
+      log(`native queue verified but playback start failed songs=${acceptedIDs.length}: ${error?.message || error}`);
+      throw error;
+    }
+    return acceptedIDs;
   };
 
   const queueSignature = ids => ids.join('|');
@@ -695,19 +710,26 @@
         }
         ordered = [head, ...tail];
       }
+      // The logical order is the exact full order submitted to MusicKit.
+      // Every ID enters one native setQueue before playback can begin.
       state.appQueueIds = ordered;
       state.queueSignature = queueSignature(clean);
-      state.queueOffset = requestedIndex;
-      state.queueCursor = 1;
-      state.pendingTail = ordered.slice(HEAD_WINDOW);
       state.activeStationId = null;
       state.healScheduled.clear();
       state.healAttempted.clear();
       state.healAwaiting = null;
       state.previewCandidate = null;
-      await mutate(async () => { await setQueueDroppingBad(ordered.slice(0, HEAD_WINDOW), first); });
+      try {
+        const acceptedIDs = await mutate(async () => await setQueueDroppingBad(ordered, first));
+        state.appQueueIds = acceptedIDs;
+        state.queueSignature = queueSignature(acceptedIDs);
+      } catch (error) {
+        state.appQueueIds = [];
+        state.queueSignature = '';
+        sendState();
+        throw error;
+      }
       sendState();
-      void topUpQueue();
       return true;
     });
   };
@@ -716,9 +738,13 @@
     return op(async () => mutate(async () => {
       state.appQueueIds = [];
       state.queueSignature = '';
-      state.queueOffset = 0;
-      state.queueCursor = 0;
-      state.pendingTail = [];
+      state.queueDiagnostics.requestedCount = 0;
+      state.queueDiagnostics.expectedCount = 0;
+      state.queueDiagnostics.actualCount = null;
+      state.queueDiagnostics.acceptedCount = 0;
+      state.queueDiagnostics.droppedCount = 0;
+      state.queueDiagnostics.verified = false;
+      state.queueDiagnostics.lastError = '';
       state.activeStationId = stationId;
       state.healAwaiting = null;
       state.previewCandidate = null;
@@ -775,7 +801,6 @@
       latestId = currentItemId();
       if (latestId && latestId !== previousId) {
         const actualIndex = state.appQueueIds.indexOf(latestId);
-        if (actualIndex >= 0) state.queueCursor = actualIndex + 1;
         if (expectedId && latestId !== expectedId) {
           log(`${direction} confirmed transition beforeItem=${previousId || 'none'} afterItem=${latestId} expectedItem=${expectedId}; logical queue position reconciled logicalIndex=${actualIndex}`);
         } else {
@@ -827,16 +852,7 @@
       return false;
     }
 
-    // Complete the one-time queue tail fill before navigating to a logical
-    // item that may currently be outside the HEAD_WINDOW.
-    try {
-      if (state.tailFillPromise) await state.tailFillPromise;
-      else if (state.pendingTail.length) await topUpQueue();
-    } catch (error) {
-      log(`next blocked: queue tail fill failed: ${error?.message || error}`);
-      sendState();
-      return false;
-    }
+    log(`next uses native complete queue count=${state.appQueueIds.length} queueVerified=${state.queueDiagnostics.verified}`);
 
     const previousId = currentItemId();
     const logicalIndex = state.appQueueIds.indexOf(previousId);
@@ -924,7 +940,7 @@
     return changed;
   });
 
-  const performSeek = async (rawSeconds, source = 'seek') => {
+  const performSeek = async (rawSeconds, source = 'seek', requestId = '') => {
     if (!state.music || !state.ready) throw new Error('MusicKit player is not ready');
     const requested = Number(rawSeconds);
     if (!Number.isFinite(requested) || requested < 0) throw new Error(`invalid seek target: ${rawSeconds}`);
@@ -941,8 +957,14 @@
         continue;
       }
       try {
+        state.seekDiagnostics.actualCalls += 1;
+        state.seekDiagnostics.lastRequestId = requestId || source;
+        state.seekDiagnostics.lastTarget = target;
+        state.seekDiagnostics.lastAt = Date.now();
+        log(`seek actual-call #${state.seekDiagnostics.actualCalls} request=${requestId || source} path=${label}.seekToTime target=${target.toFixed(2)}s`);
         await owner.seekToTime.call(owner, target);
-        log(`${source} completed path=${label}.seekToTime target=${target.toFixed(2)}s`);
+        state.seekDiagnostics.completed += 1;
+        log(`${source} completed path=${label}.seekToTime target=${target.toFixed(2)}s request=${requestId || source}`);
         return target;
       } catch (error) {
         const message = error?.message || String(error);
@@ -953,9 +975,16 @@
     throw new Error(failures.length ? failures.join(' | ') : 'seek unavailable: instance and Player seekToTime are both missing');
   };
 
-  const seek = async seconds => op(async () => {
+  const seek = async (seconds, requestId = '') => {
+    const id = String(requestId || `engine-seek-${Date.now()}-${state.seekDiagnostics.requests + 1}`);
+    state.seekDiagnostics.requests += 1;
+    state.seekDiagnostics.lastRequestId = id;
+    state.seekDiagnostics.lastTarget = Number(seconds);
+    state.seekDiagnostics.lastAt = Date.now();
+    log(`seek request #${state.seekDiagnostics.requests} request=${id} target=${Number(seconds).toFixed(2)}s`);
+    return op(async () => {
     try {
-      const target = await performSeek(seconds, 'seek');
+      const target = await performSeek(seconds, 'seek', id);
       // Send the requested playhead immediately after the seek Promise settles;
       // the following read-only poll confirms the live value from MusicKit.
       sendProgress(false, target, true);
@@ -964,11 +993,13 @@
     } catch (error) {
       const message = error?.message || String(error);
       log(`seek failed: ${message}`);
-      send('seekFailed', { message });
+      state.seekDiagnostics.failed += 1;
+      send('seekFailed', { message, requestId: id });
       send('error', { message: `seek: ${message}` });
       return false;
     }
-  });
+    });
+  };
 
   const jumpTo = async index => op(async () => mutate(async () => {
     if (!state.appQueueIds.length) return false;
@@ -976,12 +1007,11 @@
     const selected = state.appQueueIds[safe];
     const rotated = state.appQueueIds.slice(safe).concat(state.appQueueIds.slice(0, safe));
     state.appQueueIds = rotated;
-    state.queueOffset = (state.queueOffset + safe) % rotated.length;
-    state.pendingTail = rotated.slice(1);
     state.healAwaiting = null;
     state.previewCandidate = null;
-    await setQueueDroppingBad(rotated, selected);
-    void topUpQueue();
+    const acceptedIDs = await setQueueDroppingBad(rotated, selected);
+    state.appQueueIds = acceptedIDs;
+    state.queueSignature = queueSignature(acceptedIDs);
     sendState();
     return true;
   }));
@@ -1069,6 +1099,8 @@
       lastEventName: state.lastEventName,
       lastEventAt: state.lastEventAt,
       eventBindings: bindings,
+      queue: { ...state.queueDiagnostics, appQueueCount: state.appQueueIds.length, currentItemId: currentItemId() },
+      seeks: { ...state.seekDiagnostics },
       polling: {
         targetIntervalMs: 500,
         ticks: state.progressPoll.ticks,
@@ -1173,14 +1205,12 @@
         const index = ids.indexOf(capturedId);
         const rotated = index > 0 ? ids.slice(index).concat(ids.slice(0, index)) : ids;
         const started = Date.now();
-        await setQueueDroppingBad(rotated, capturedId);
-        state.appQueueIds = rotated;
-        state.queueOffset = (state.queueOffset + Math.max(index, 0)) % Math.max(rotated.length, 1);
-        state.pendingTail = rotated.slice(1);
+        const acceptedIDs = await setQueueDroppingBad(rotated, capturedId);
+        state.appQueueIds = acceptedIDs;
+        state.queueSignature = queueSignature(acceptedIDs);
         state.previewCandidate = null;
         state.healAwaiting = { id: capturedId, epoch: capturedEpoch, catalog: catalogDuration(currentItem()), startedAt: started, stablePreviewSince: 0, badDuration: 0, badDurationSince: 0, zeroDurationSince: 0 };
-        log(`preview queue rebuilt once song=${capturedId} epoch=${capturedEpoch}`);
-        void topUpQueue();
+        log(`preview queue rebuilt once song=${capturedId} epoch=${capturedEpoch} completeQueue=${acceptedIDs.length}`);
       }));
     } catch (error) {
       log(`preview rebuild failed song=${capturedId}: ${error?.message || error}`);
@@ -1357,9 +1387,8 @@
       installMediaSessionActions('nowPlayingItemDidChange');
       sendItem(currentItem());
       sendProgress(false, null, false, true, 'event:nowPlayingItemDidChange');
-      void topUpQueue();
     });
-    bind('queueItemsDidChange', () => { sendState(); void topUpQueue(); });
+    bind('queueItemsDidChange', () => sendState());
     bind('authorizationStatusDidChange', () => authSnapshot('authorizationStatusDidChange'));
     bind('mediaPlaybackError', event => {
       const message = event?.message || event?.error?.message || String(event || 'media playback error');
@@ -1586,8 +1615,7 @@
         storefront: state.storefront,
         appQueueIds: state.appQueueIds.slice(),
         queueSignature: state.queueSignature,
-        queueOffset: state.queueOffset,
-        setQueueInFlight: state.setQueueInFlight,
+          setQueueInFlight: state.setQueueInFlight,
         foregroundEpoch: state.foregroundEpoch,
         initStage: state.initStage,
         initDetail: state.initDetail,

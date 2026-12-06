@@ -57,6 +57,7 @@ final class Player: ObservableObject {
     private var lastPlaybackSession: String?
     private var lastAppliedPlaybackDiagnostic = ""
     private var lastWidgetArtworkURL: URL?
+    private var seekRequestSequence: UInt64 = 0
     private var lockScreenArtworkURL: URL?
     private var widgetArtworkTask: Task<Void, Never>?
 
@@ -106,7 +107,7 @@ final class Player: ObservableObject {
             // state as well as time. It also advances Lock Screen elapsed time.
             publishNowPlaying()
         case "seekFailed":
-            bridge.appendLog("seek rejected by engine: \(string("message", "unknown error"))")
+            bridge.appendLog("seek rejected by engine id=\(string("requestId", "unknown")): \(string("message", "unknown error"))")
             seekCompletionToken &+= 1
         case "item":
             let id = string("id", currentItem?.id ?? UUID().uuidString)
@@ -226,7 +227,13 @@ final class Player: ObservableObject {
     func pause() { bridge.pause() }
     func next() { bridge.next() }
     func previous() { bridge.prev() }
-    func seek(to seconds: Double) { bridge.seek(max(0, seconds)) }
+    func seek(to seconds: Double, requestID: String? = nil) {
+        seekRequestSequence &+= 1
+        let identifier = requestID ?? "player-seek-\(seekRequestSequence)"
+        let target = max(0, seconds)
+        bridge.appendLog("Player seek dispatch #\(seekRequestSequence) id=\(identifier) target=\(String(format: "%.2f", target))s")
+        bridge.seek(target, requestID: identifier)
+    }
 
     func jumpToQueue(index: Int) {
         guard queue.indices.contains(index) else { return }
