@@ -17,12 +17,12 @@
 'use strict';
 
 /*
- * AoiMusic Engine 109.21
+ * AoiMusic Engine 109.22
  * Playback invariants retained: ID-only setQueue, serialized op chain,
  * mutually-exclusive queue mutation, one preview repair, fail-closed recovery.
  */
 (() => {
-  const ENGINE_VERSION = '109.21';
+  const ENGINE_VERSION = '109.22';
   const CONFIG = Object.assign({ developerToken: '', relayBase: '', storefront: 'cn', relayEnabled: false }, window.AOI_CONFIG || {});
   const HEAD_WINDOW = 1;
   const COMPLETION_GAP_MS = 300;
@@ -72,6 +72,15 @@
     healAwaiting: null,
     lastItemId: null,
     lastProgressAt: 0,
+    progressObservation: null,
+    progressAdvancing: false,
+    progressAdvancingAt: 0,
+    progressInferenceActive: false,
+    lastPlaybackSource: '',
+    lastPlaybackValue: null,
+    lastPlaybackTimeSource: '',
+    lastPlaybackDurationSource: '',
+    lastPlaybackConflict: '',
     heartbeatTimer: null,
     previewTimer: null,
     progressTimer: null,
@@ -275,51 +284,136 @@
     const seconds = Number(item?.attributes?.duration || item?.duration || 0);
     return Number.isFinite(seconds) ? seconds : 0;
   };
-  // MusicKit JS exposes playback time and duration on the MusicKit.Player
-  // instance (music.player). Retain that documented path and accept an
-  // instance-level fallback for compatible builds. Reject NaN/Infinity rather
-  // than silently poisoning the Swift progress model.
-  const firstFiniteNumber = values => {
-    for (const raw of values) {
-      if (raw === null || raw === undefined || raw === '') continue;
-      const value = Number(raw);
-      if (Number.isFinite(value) && value >= 0) return value;
-    }
-    return 0;
-  };
+  // This app's long-running, real-device-verified MusicKit JS v3 build exposes
+  // playback time/duration on the MusicKit instance. Prefer that proven surface;
+  // Player-level values are compatibility fallbacks only.
   const assetDuration = () => {
-    const values = [
-      state.music?.player?.currentPlaybackDuration,
-      state.music?.currentPlaybackDuration
+    const candidates = [
+      [state.music, 'MusicKit instance.currentPlaybackDuration'],
+      [state.music?.player, 'MusicKit.Player.currentPlaybackDuration fallback']
     ];
-    for (const raw of values) {
+    for (const [owner, label] of candidates) {
+      const raw = owner?.currentPlaybackDuration;
       if (raw === null || raw === undefined || raw === '') continue;
       const value = Number(raw);
-      if (Number.isFinite(value) && value > 0) return value;
+      if (Number.isFinite(value) && value > 0) {
+        if (state.lastPlaybackDurationSource !== label) {
+          state.lastPlaybackDurationSource = label;
+          log(`playback duration source selected path=${label} value=${value.toFixed(2)}s`);
+        }
+        return value;
+      }
     }
     return 0;
-  };
-  const playbackTime = () => {
-    const playerTime = Number(state.music?.player?.currentPlaybackTime);
-    const instanceTime = Number(state.music?.currentPlaybackTime);
-    const playerValid = Number.isFinite(playerTime) && playerTime >= 0;
-    const instanceValid = Number.isFinite(instanceTime) && instanceTime >= 0;
-    // Prefer the documented Player value when it is advancing. If that getter
-    // is present but stuck at its initial zero in a compatible build, fall
-    // back to an instance-level value rather than freezing the UI at 0:00.
-    if (playerValid && playerTime > 0) return playerTime;
-    if (instanceValid && instanceTime > 0) return instanceTime;
-    if (playerValid) return playerTime;
-    return instanceValid ? instanceTime : 0;
   };
 
-  const enginePlaying = () => {
-    const player = state.music?.player;
-    if (typeof player?.isPlaying === 'boolean') return player.isPlaying;
-    const value = player?.playbackState;
+  const playbackTime = () => {
+    const candidates = [
+      [state.music, 'MusicKit instance.currentPlaybackTime'],
+      [state.music?.player, 'MusicKit.Player.currentPlaybackTime fallback']
+    ];
+    for (const [owner, label] of candidates) {
+      const raw = owner?.currentPlaybackTime;
+      if (raw === null || raw === undefined || raw === '') continue;
+      const value = Number(raw);
+      if (Number.isFinite(value) && value >= 0) {
+        if (state.lastPlaybackTimeSource !== label) {
+          state.lastPlaybackTimeSource = label;
+          log(`playback progress source selected path=${label} value=${value.toFixed(2)}s`);
+        }
+        return value;
+      }
+    }
+    return 0;
+  };
+
+  const playbackStateAsBoolean = raw => {
+    if (raw === null || raw === undefined) return null;
     const enumPlaying = window.MusicKit?.PlaybackStates?.playing;
-    if (enumPlaying !== undefined) return value === enumPlaying || String(value).toLowerCase() === 'playing';
-    return String(value).toLowerCase() === 'playing' || Number(value) === 2;
+    if (enumPlaying !== undefined) return raw === enumPlaying || String(raw).toLowerCase() === 'playing' || Number(raw) === 2;
+    return String(raw).toLowerCase() === 'playing' || Number(raw) === 2;
+  };
+
+  // Require two plausible forward increments before using time movement to
+  // overrule a stale false playing flag. Permit a short stationary sample so
+  // integer/quantized playback clocks still work at a 500ms poll cadence. A
+  // one-off seek jump cannot manufacture a playing state.
+  const observePlaybackProgress = (itemId, currentTime) => {
+    const now = Date.now();
+    const previous = state.progressObservation;
+    const elapsed = previous ? (now - previous.at) / 1000 : 0;
+    const delta = previous ? currentTime - previous.time : 0;
+    const sameItem = !!previous && previous.itemId === itemId;
+    const plausibleAdvance = sameItem && elapsed >= 0.25 && delta > 0.08 && delta <= (elapsed * 1.8 + 1.25);
+    const shortPlateau = sameItem && elapsed <= 1.25 && delta >= -0.05 && delta <= 0.08;
+    const advancingSamples = plausibleAdvance
+      ? previous.advancingSamples + 1
+      : shortPlateau ? previous.advancingSamples : 0;
+    const lastAdvanceAt = plausibleAdvance ? now : (previous?.lastAdvanceAt || 0);
+
+    state.progressObservation = { itemId, time: currentTime, at: now, advancingSamples, lastAdvanceAt };
+    state.progressAdvancingAt = lastAdvanceAt;
+    state.progressAdvancing = advancingSamples >= 2 && lastAdvanceAt > 0 && (now - lastAdvanceAt) <= 1500;
+    return state.progressAdvancing;
+  };
+
+  const enginePlaying = ({ observeProgress = false, currentTime = null } = {}) => {
+    const music = state.music;
+    if (!music) return false;
+
+    const player = music.player;
+    const instanceValue = typeof music.isPlaying === 'boolean' ? !!music.isPlaying : null;
+    const playerValue = typeof player?.isPlaying === 'boolean' ? !!player.isPlaying : null;
+    const playbackStateValue = playbackStateAsBoolean(player?.playbackState);
+
+    const selectedSource = instanceValue !== null
+      ? 'MusicKit instance.isPlaying'
+      : playerValue !== null
+        ? 'MusicKit.Player.isPlaying'
+        : playbackStateValue !== null
+          ? 'MusicKit.Player.playbackState'
+          : 'no-state-source';
+    const selectedValue = instanceValue ?? playerValue ?? playbackStateValue ?? false;
+    if (selectedSource !== state.lastPlaybackSource || selectedValue !== state.lastPlaybackValue) {
+      state.lastPlaybackSource = selectedSource;
+      state.lastPlaybackValue = selectedValue;
+      log(`playback state source selected path=${selectedSource} isPlaying=${selectedValue}`);
+    }
+
+    const sourceValues = [
+      ['instance', instanceValue],
+      ['player', playerValue],
+      ['playbackState', playbackStateValue]
+    ].filter(([, value]) => value !== null);
+    const distinctValues = new Set(sourceValues.map(([, value]) => value));
+    if (distinctValues.size > 1) {
+      const signature = sourceValues.map(([name, value]) => `${name}=${value}`).join(' ');
+      if (signature !== state.lastPlaybackConflict) {
+        state.lastPlaybackConflict = signature;
+        log(`playback state source conflict selected=${selectedSource} crossCheck=${signature}`);
+      }
+    } else {
+      state.lastPlaybackConflict = '';
+    }
+
+    if (observeProgress && Number.isFinite(Number(currentTime))) {
+      observePlaybackProgress(currentItemId(), Math.max(0, Number(currentTime)));
+    }
+
+    const progressSignalFresh = state.progressAdvancing && (Date.now() - state.progressAdvancingAt) <= 1500;
+    if (selectedValue === false && progressSignalFresh) {
+      if (!state.progressInferenceActive) {
+        log(`playback state contradiction: ${selectedSource} reports false but currentPlaybackTime is continuously advancing; reporting playing item=${currentItemId()} time=${Number(currentTime ?? playbackTime()).toFixed(2)}s`);
+      }
+      state.progressInferenceActive = true;
+      return true;
+    }
+
+    if (state.progressInferenceActive && !progressSignalFresh) {
+      state.progressInferenceActive = false;
+      log('playback state progress inference cleared: forward progress signal is no longer fresh');
+    }
+    return selectedValue;
   };
 
   const nextPlaybackSequence = () => ++state.playbackSequence;
@@ -587,10 +681,10 @@
     if (!state.music || !state.ready) return false;
     if (enginePlaying()) {
       await state.music.pause();
-      log('togglePlayback resolved action=pause from MusicKit player state');
+      log(`togglePlayback resolved action=pause stateSource=${state.lastPlaybackSource}`);
     } else {
       await state.music.play();
-      log('togglePlayback resolved action=play from MusicKit player state');
+      log(`togglePlayback resolved action=play stateSource=${state.lastPlaybackSource}`);
     }
     sendState();
     sendProgress(false);
@@ -606,35 +700,47 @@
         const actualIndex = state.appQueueIds.indexOf(latestId);
         if (actualIndex >= 0) state.queueCursor = actualIndex + 1;
         if (expectedId && latestId !== expectedId) {
-          log(`${direction} completed on unexpected item expected=${expectedId} actual=${latestId}; logical queue position reconciled`);
+          log(`${direction} confirmed transition beforeItem=${previousId || 'none'} afterItem=${latestId} expectedItem=${expectedId}; logical queue position reconciled logicalIndex=${actualIndex}`);
         } else {
-          log(`${direction} confirmed item=${latestId} logicalIndex=${actualIndex}`);
+          log(`${direction} confirmed transition beforeItem=${previousId || 'none'} afterItem=${latestId} logicalIndex=${actualIndex}`);
         }
         return true;
       }
       await sleep(40);
     }
-    log(`${direction} not confirmed within 1600ms previous=${previousId || 'none'} expected=${expectedId || 'unknown'} actual=${latestId || 'none'}`);
+    log(`${direction} transition not confirmed within 1600ms beforeItem=${previousId || 'none'} expectedItem=${expectedId || 'unknown'} actualAfterItem=${latestId || 'none'}`);
     return false;
   };
 
-  const invokeQueueSkip = async direction => {
+  const invokeQueueSkip = async (direction, previousId) => {
     const methodName = direction === 'next' ? 'skipToNextItem' : 'skipToPreviousItem';
-    const player = state.music?.player;
-    const owners = [[player, 'MusicKit.Player'], [state.music, 'MusicKit instance compatibility fallback']];
+    const instance = state.music;
+    const player = instance?.player;
+    const owners = [[instance, 'MusicKit instance'], [player, 'MusicKit.Player fallback']];
+
     for (const [owner, label] of owners) {
       const method = owner?.[methodName];
-      if (typeof method !== 'function') continue;
+      if (typeof method !== 'function') {
+        log(`${direction} path unavailable owner=${label} method=${methodName} beforeItem=${previousId || 'none'}`);
+        continue;
+      }
       try {
         await method.call(owner);
-        log(`${direction} invoked ${label}.${methodName}`);
+        log(`${direction} invoked path=${label}.${methodName} beforeItem=${previousId || 'none'} immediateAfterItem=${currentItemId() || 'pending'}`);
         return true;
       } catch (error) {
-        log(`${direction} ${label}.${methodName} rejected: ${error?.message || error}`);
-        return false;
+        const afterId = currentItemId();
+        log(`${direction} path failed owner=${label} method=${methodName} beforeItem=${previousId || 'none'} afterItem=${afterId || 'none'} error=${error?.message || error}`);
+        // A rejecting Promise may still have caused the item transition. Do not
+        // issue a second skip in that case.
+        if (afterId && afterId !== previousId) {
+          log(`${direction} accepted path=${label}.${methodName} despite rejection because item changed beforeItem=${previousId} afterItem=${afterId}`);
+          return true;
+        }
       }
     }
-    log(`${direction} unavailable: neither MusicKit.Player nor MusicKit instance exposes ${methodName}`);
+
+    log(`${direction} failed: no working instance or Player ${methodName} path beforeItem=${previousId || 'none'} afterItem=${currentItemId() || 'none'}`);
     return false;
   };
 
@@ -674,7 +780,7 @@
       expectedId = state.appQueueIds[(logicalIndex + 1) % state.appQueueIds.length];
     }
 
-    const invoked = await invokeQueueSkip('next');
+    const invoked = await invokeQueueSkip('next', previousId);
     if (!invoked) {
       sendState();
       return false;
@@ -728,7 +834,7 @@
       expectedId = state.appQueueIds[(logicalIndex - 1 + state.appQueueIds.length) % state.appQueueIds.length];
     }
 
-    const invoked = await invokeQueueSkip('previous');
+    const invoked = await invokeQueueSkip('previous', previousId);
     if (!invoked) {
       sendState();
       return false;
@@ -747,26 +853,27 @@
     if (!Number.isFinite(requested) || requested < 0) throw new Error(`invalid seek target: ${rawSeconds}`);
     const duration = assetDuration() || catalogDuration(currentItem());
     const target = duration > 0 ? Math.min(requested, duration) : requested;
-    const player = state.music.player;
-
-    // MusicKit JS v3 declares seekToTime on MusicKit.Player. The instance-level
-    // form is retained only as a compatibility fallback for older integrations.
     const candidates = [
-      [player, 'MusicKit.Player.seekToTime'],
-      [state.music, 'MusicKit instance.seekToTime']
+      [state.music, 'MusicKit instance'],
+      [state.music.player, 'MusicKit.Player fallback']
     ];
-    let selected = null;
+    const failures = [];
     for (const [owner, label] of candidates) {
-      if (typeof owner?.seekToTime === 'function') {
-        selected = { owner, label, method: owner.seekToTime };
-        break;
+      if (typeof owner?.seekToTime !== 'function') {
+        log(`${source} path unavailable owner=${label} method=seekToTime target=${target.toFixed(2)}s`);
+        continue;
+      }
+      try {
+        await owner.seekToTime.call(owner, target);
+        log(`${source} completed path=${label}.seekToTime target=${target.toFixed(2)}s`);
+        return target;
+      } catch (error) {
+        const message = error?.message || String(error);
+        failures.push(`${label}.seekToTime: ${message}`);
+        log(`${source} path failed owner=${label} method=seekToTime target=${target.toFixed(2)}s error=${message}`);
       }
     }
-    if (!selected) throw new Error('seek unavailable: MusicKit.Player.seekToTime and MusicKit instance.seekToTime are both missing');
-
-    await selected.method.call(selected.owner, target);
-    log(`${source} completed via ${selected.label} target=${target.toFixed(2)}s`);
-    return target;
+    throw new Error(failures.length ? failures.join(' | ') : 'seek unavailable: instance and Player seekToTime are both missing');
   };
 
   const seek = async seconds => op(async () => {
@@ -960,7 +1067,7 @@
     void rebuildCurrentQueueForPreview(id);
   };
 
-  const sendProgress = (allowPreviewObservation = true, currentTimeOverride = null, seekAcknowledged = false) => {
+  const sendProgress = (allowPreviewObservation = true, currentTimeOverride = null, seekAcknowledged = false, observeProgress = false) => {
     if (!state.ready || !state.music) return;
     const item = currentItem();
     const exp = catalogDuration(item);
@@ -969,7 +1076,7 @@
       ? Math.max(0, Number(currentTimeOverride))
       : playbackTime();
     const duration = asset || exp;
-    const isPlaying = enginePlaying();
+    const isPlaying = enginePlaying({ observeProgress, currentTime });
     state.lastProgressAt = Date.now();
     syncMediaSessionPlaybackState(isPlaying);
     send('progress', {
@@ -991,7 +1098,7 @@
       if (!state.ready || !state.music || !currentItem()) return;
       // Read-only snapshot: includes playing/paused state even if the event
       // subscription did not fire. No play, pause, seek or queue method runs here.
-      sendProgress(false);
+      sendProgress(false, null, false, true);
     }, 500);
     log('read-only playback state/progress polling installed interval=500ms');
   };
@@ -1005,14 +1112,14 @@
       try {
         if (typeof state.music.addEventListener !== 'function') throw new Error('MusicKit instance has no addEventListener');
         state.music.addEventListener(key, callback);
-        log(`event listener installed name=${name} key=${String(key)}`);
+        log(`event listener installed owner=MusicKit instance name=${name} key=${String(key)}`);
       } catch (error) {
         log(`event listener install failed name=${name} key=${String(key)}: ${error?.message || error}`);
       }
     };
     bind('playbackTimeDidChange', () => sendProgress());
-    bind('playbackStateDidChange', () => { sendState(); sendProgress(); });
-    bind('nowPlayingItemDidChange', () => { sendItem(currentItem()); void topUpQueue(); });
+    bind('playbackStateDidChange', () => { installMediaSessionActions('playbackStateDidChange'); sendState(); sendProgress(); });
+    bind('nowPlayingItemDidChange', () => { installMediaSessionActions('nowPlayingItemDidChange'); sendItem(currentItem()); void topUpQueue(); });
     bind('queueItemsDidChange', () => { sendState(); void topUpQueue(); });
     bind('authorizationStatusDidChange', () => authSnapshot('authorizationStatusDidChange'));
     bind('mediaPlaybackError', event => {
@@ -1027,34 +1134,38 @@
     bind('playbackTargetAvailableDidChange', event => log(`playback target changed ${JSON.stringify(event || {})}`));
   };
 
-  const installMediaSessionActions = () => {
+  const installMediaSessionActions = (reason = 'unspecified') => {
     const mediaSession = navigator.mediaSession;
     if (!mediaSession || typeof mediaSession.setActionHandler !== 'function') {
-      log('MediaSession unavailable in this WKWebView; native MPRemoteCommandCenter remains active');
-      return;
+      log(`MediaSession unavailable reason=${reason}; native MPRemoteCommandCenter remains active`);
+      return false;
     }
 
     const set = (action, handler) => {
       try {
         mediaSession.setActionHandler(action, handler);
-        log(`MediaSession action configured action=${action} handler=${handler ? 'installed' : 'cleared'}`);
+        log(`MediaSession registration result reason=${reason} action=${action} result=success handler=${handler ? 'installed' : 'cleared'}`);
+        return true;
       } catch (error) {
-        log(`MediaSession action configuration failed action=${action}: ${error?.message || error}`);
+        log(`MediaSession registration result reason=${reason} action=${action} result=failed handler=${handler ? 'installed' : 'cleared'} error=${error?.message || error}`);
+        return false;
       }
     };
 
-    // Publish track navigation explicitly. WebKit may otherwise infer
-    // skip/seek controls from the underlying media element and show +/-10s.
-    set('previoustrack', () => { void prev().catch(error => log(`MediaSession previous failed: ${error?.message || error}`)); });
-    set('nexttrack', () => { void next().catch(error => log(`MediaSession next failed: ${error?.message || error}`)); });
-    set('play', () => { void play().catch(error => log(`MediaSession play failed: ${error?.message || error}`)); });
-    set('pause', () => { void pause().catch(error => log(`MediaSession pause failed: ${error?.message || error}`)); });
-
-    // Explicitly clear seek handlers so the WebKit Media Session does not
-    // advertise time-skip buttons alongside native track-navigation commands.
-    set('seekbackward', null);
-    set('seekforward', null);
-    set('seekto', null);
+    // MusicKit may re-register handlers during configure/playback transitions.
+    // Reassert all supported transport actions and clear all time-skip actions
+    // after configure, playback-state changes, and item changes.
+    const results = [
+      set('previoustrack', () => { void prev().catch(error => log(`MediaSession previous failed: ${error?.message || error}`)); }),
+      set('nexttrack', () => { void next().catch(error => log(`MediaSession next failed: ${error?.message || error}`)); }),
+      set('play', () => { void play().catch(error => log(`MediaSession play failed: ${error?.message || error}`)); }),
+      set('pause', () => { void pause().catch(error => log(`MediaSession pause failed: ${error?.message || error}`)); }),
+      set('seekbackward', null),
+      set('seekforward', null),
+      set('seekto', null)
+    ];
+    log(`MediaSession reassertion complete reason=${reason} success=${results.filter(Boolean).length}/7`);
+    return results.every(Boolean);
   };
 
   const initMK = async () => {
@@ -1101,10 +1212,10 @@
           state.music = instance;
           reportInit('installingEvents', `attempt ${attempt}: installing playback and authorization listeners`);
           installEvents();
-          installMediaSessionActions();
           state.ready = true;
           state.initializing = false;
           state.lastError = null;
+          installMediaSessionActions('configureComplete');
           reportInit('ready', 'configure resolved; MusicKit instance validated; event listeners installed');
           authSnapshot('configure');
           send('boot', { version: ENGINE_VERSION, ready: true });

@@ -50,6 +50,9 @@ final class Player: ObservableObject {
     private let favoritesKey = "aoi.favorite.entities"
     private let tombstoneKey = "aoi.favorite.tombstones"
     private var remoteCommandsInstalled = false
+    private var remoteCommandReassertCount = 0
+    private var lastRemoteCommandReassertLogAt: TimeInterval = 0
+    private var lastLoggedNowPlayingState: Bool?
     private var lastPlaybackSequence = 0
     private var lastPlaybackSession: String?
     private var lastWidgetArtworkURL: URL?
@@ -307,7 +310,10 @@ final class Player: ObservableObject {
             widgetArtworkTask?.cancel()
             lastWidgetArtworkURL = nil
             WidgetSharedStore.write(.empty)
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            let center = MPNowPlayingInfoCenter.default()
+            center.nowPlayingInfo = nil
+            setNativeNowPlayingPlaybackState(center, reason: "publishNowPlaying.empty")
+            reassertRemoteCommandAvailability(reason: "publishNowPlaying.empty")
             return
         }
 
@@ -327,6 +333,10 @@ final class Player: ObservableObject {
             )
         )
 
+        // The SDK headers expose playbackState with iOS 13+ availability.
+        // Apple's current documentation still says its behavior only applies
+        // to macOS, so keep PlaybackRate as the cross-platform Now Playing
+        // signal and also reassert playbackState as an additional declaration.
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: item.title,
             MPMediaItemPropertyArtist: item.artistName,
@@ -348,7 +358,12 @@ final class Player: ObservableObject {
         } else if artworkURL != lockScreenArtworkURL {
             lockScreenArtworkURL = nil
         }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = info
+        setNativeNowPlayingPlaybackState(center, reason: "publishNowPlaying")
+        // Reassert after writing Now Playing metadata, because this is the
+        // point at which native Lock Screen controls may be recalculated.
+        reassertRemoteCommandAvailability(reason: "publishNowPlaying")
 
         guard let artworkURL else {
             widgetArtworkTask?.cancel()
@@ -382,7 +397,19 @@ final class Player: ObservableObject {
             var latest = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
             latest[MPMediaItemPropertyArtwork] = artwork
             MPNowPlayingInfoCenter.default().nowPlayingInfo = latest
+            self.reassertRemoteCommandAvailability(reason: "artworkUpdate")
         }
+    }
+
+    private func setNativeNowPlayingPlaybackState(_ center: MPNowPlayingInfoCenter, reason: String) {
+        if #available(iOS 13.0, *) {
+            center.playbackState = isPlaying ? .playing : .paused
+        }
+        guard lastLoggedNowPlayingState != isPlaying else { return }
+        let stateName = isPlaying ? "playing" : "paused"
+        let rate = isPlaying ? 1.0 : 0.0
+        bridge.appendLog("MPNowPlayingInfoCenter playbackState=\(stateName) playbackRate=\(rate) reason=\(reason)")
+        lastLoggedNowPlayingState = isPlaying
     }
 
     private static func widgetArtworkData(from image: UIImage) -> Data? {
@@ -400,39 +427,65 @@ final class Player: ObservableObject {
         }.jpegData(compressionQuality: 0.84)
     }
 
+    private func reassertRemoteCommandAvailability(reason: String) {
+        let center = MPRemoteCommandCenter.shared()
+        let commands: [(String, MPRemoteCommand, Bool)] = [
+            ("skipForward", center.skipForwardCommand, false),
+            ("skipBackward", center.skipBackwardCommand, false),
+            ("seekForward", center.seekForwardCommand, false),
+            ("seekBackward", center.seekBackwardCommand, false),
+            ("changePlaybackPosition", center.changePlaybackPositionCommand, false),
+            ("changePlaybackRate", center.changePlaybackRateCommand, false),
+            ("stop", center.stopCommand, false),
+            ("rating", center.ratingCommand, false),
+            ("like", center.likeCommand, false),
+            ("dislike", center.dislikeCommand, false),
+            ("bookmark", center.bookmarkCommand, false),
+            ("enableLanguageOption", center.enableLanguageOptionCommand, false),
+            ("disableLanguageOption", center.disableLanguageOptionCommand, false),
+            ("play", center.playCommand, true),
+            ("pause", center.pauseCommand, true),
+            ("togglePlayPause", center.togglePlayPauseCommand, true),
+            ("nextTrack", center.nextTrackCommand, true),
+            ("previousTrack", center.previousTrackCommand, true)
+        ]
+
+        var corrected: [String] = []
+        for (name, command, expectedEnabled) in commands {
+            if command.isEnabled != expectedEnabled { corrected.append(name) }
+            command.isEnabled = expectedEnabled
+        }
+
+        remoteCommandReassertCount += 1
+        let now = ProcessInfo.processInfo.systemUptime
+        // publishNowPlaying() runs on the 500ms progress cadence. Reassert on
+        // every publish, but keep logs useful: log every correction and emit a
+        // periodic heartbeat with the reassertion count when state is stable.
+        let isRoutinePublish = reason.hasPrefix("publishNowPlaying")
+        if !isRoutinePublish || !corrected.isEmpty || now - lastRemoteCommandReassertLogAt >= 10 {
+            let correctedText = corrected.isEmpty ? "none" : corrected.joined(separator: ",")
+            for (name, command, expectedEnabled) in commands {
+                bridge.appendLog("MPRemoteCommandCenter action=\(name) isEnabled=\(command.isEnabled) expected=\(expectedEnabled) reason=\(reason)")
+            }
+            bridge.appendLog("MPRemoteCommandCenter reasserted reason=\(reason) count=\(remoteCommandReassertCount) corrected=\(correctedText) skip/seek=disabled play/pause=enabled next/previous=enabled")
+            lastRemoteCommandReassertLogAt = now
+        }
+    }
+
     private func configureRemoteCommands() {
-        guard !remoteCommandsInstalled else { return }
+        guard !remoteCommandsInstalled else {
+            reassertRemoteCommandAvailability(reason: "configureRemoteCommands.reuse")
+            return
+        }
         remoteCommandsInstalled = true
         let center = MPRemoteCommandCenter.shared()
-
-        // Explicitly disable every seek/skip command so iOS presents track
-        // navigation rather than the default +/- 10 second lock-screen buttons.
-        center.skipForwardCommand.isEnabled = false
-        center.skipBackwardCommand.isEnabled = false
-        center.seekForwardCommand.isEnabled = false
-        center.seekBackwardCommand.isEnabled = false
-        center.changePlaybackPositionCommand.isEnabled = false
-        center.changePlaybackRateCommand.isEnabled = false
-        center.stopCommand.isEnabled = false
-        center.ratingCommand.isEnabled = false
-        center.likeCommand.isEnabled = false
-        center.dislikeCommand.isEnabled = false
-        center.bookmarkCommand.isEnabled = false
-        center.enableLanguageOptionCommand.isEnabled = false
-        center.disableLanguageOptionCommand.isEnabled = false
-
-        center.playCommand.isEnabled = true
-        center.pauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.isEnabled = true
-        center.nextTrackCommand.isEnabled = true
-        center.previousTrackCommand.isEnabled = true
 
         center.playCommand.addTarget { [weak self] _ in Task { @MainActor in self?.play() }; return .success }
         center.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.pause() }; return .success }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.togglePlayback() }; return .success }
         center.nextTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.next() }; return .success }
         center.previousTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.previous() }; return .success }
-        bridge.appendLog("MPRemoteCommandCenter configured: play/pause + next/previous enabled; seek/skip intervals disabled")
+        reassertRemoteCommandAvailability(reason: "configureRemoteCommands.initial")
     }
 
     private func installWidgetCommandListener() {
