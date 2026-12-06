@@ -74,7 +74,11 @@ struct NowPlayingView: View {
             if seekPending {
                 seekPending = false
                 if !editing { slider = player.progress }
+                player.setProgressInterpolationFrozen(false, reason: "seekCompleted")
             }
+        }
+        .onDisappear {
+            player.setProgressInterpolationFrozen(false, reason: "nowPlayingDismissed")
         }
         .simultaneousGesture(
             DragGesture(minimumDistance: 55).onEnded { value in
@@ -241,6 +245,7 @@ struct NowPlayingView: View {
                         seekGestureID = gestureID
                         editing = true
                         seekPending = false
+                        player.setProgressInterpolationFrozen(true, reason: "sliderDragBegan")
                         EngineBridge.shared.appendLog("seek slider drag began id=\(gestureID.uuidString)")
                     } else {
                         // A release without a matching active drag is ignored.
@@ -260,7 +265,7 @@ struct NowPlayingView: View {
             )
             .tint(AppSettings.shared.accentTint)
             HStack {
-                Text(time(editing ? slider : player.progress))
+                Text(time((editing || seekPending) ? slider : player.progress))
                 Spacer()
                 Text(time(player.duration))
             }

@@ -168,7 +168,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(.regularMaterial, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .sheet(isPresented: $showLogs) { LogsView(logs: bridge.logs).presentationBackground(.ultraThinMaterial) }
+            .sheet(isPresented: $showLogs) { LogsView().presentationBackground(.ultraThinMaterial) }
             .sheet(isPresented: $showCrop) {
                 if let cropData {
                     BackgroundCropSheet(sourceData: cropData) { settings.backgroundData = $0; showCrop = false }
@@ -212,18 +212,53 @@ private struct DiagnosticRow: View {
 }
 
 private struct LogsView: View {
-    let logs: [String]
+    @ObservedObject private var bridge = EngineBridge.shared
     @Environment(\.dismiss) private var dismiss
+    @State private var displayedLogs: [String] = []
+    // Open paused so the user can inspect and capture a stable log snapshot.
+    @State private var isPaused = true
+    @State private var didCopy = false
+
+    private var pauseLabel: String {
+        AppSettings.shared.language == "zh" ? (isPaused ? "继续" : "暂停") : (isPaused ? "Resume" : "Pause")
+    }
+    private var copyLabel: String {
+        AppSettings.shared.language == "zh" ? (didCopy ? "已复制" : "复制全部日志") : (didCopy ? "Copied" : "Copy All Logs")
+    }
+
     var body: some View {
         NavigationStack {
-            List(logs.reversed(), id: \.self) { line in
+            List(displayedLogs.reversed(), id: \.self) { line in
                 Text(line).font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
                     .listRowBackground(Color.clear)
             }
             .scrollContentBackground(.hidden)
             .background(AoiBackgroundView(imageData: AppSettings.shared.backgroundData))
             .navigationTitle(AoiStrings.value("logTitle"))
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(AoiStrings.value("done")) { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(AoiStrings.value("done")) { dismiss() }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        isPaused.toggle()
+                        if !isPaused { displayedLogs = bridge.logs }
+                    } label: {
+                        Label(pauseLabel, systemImage: isPaused ? "play.fill" : "pause.fill")
+                    }
+                    Button {
+                        UIPasteboard.general.string = displayedLogs.joined(separator: "\n")
+                        didCopy = true
+                    } label: {
+                        Label(copyLabel, systemImage: didCopy ? "checkmark" : "doc.on.doc")
+                    }
+                }
+            }
+            .onAppear { displayedLogs = bridge.logs }
+            .onChange(of: bridge.logs) { _, latest in
+                guard !isPaused else { return }
+                displayedLogs = latest
+            }
         }
     }
 }
