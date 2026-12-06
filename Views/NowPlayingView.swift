@@ -6,6 +6,7 @@ struct NowPlayingView: View {
     var onDismiss: () -> Void
     @State private var slider = 0.0
     @State private var editing = false
+    @State private var seekPending = false
     @State private var showQueue = false
     @State private var showLyrics = false
     @State private var showShare = false
@@ -62,7 +63,18 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showShare) {
             if let item { ShareSheet(items: ShareService.payload(for: item)).presentationDetents([.medium]).presentationBackground(.ultraThinMaterial) }
         }
-        .onChange(of: player.progress) { _, value in if !editing { slider = value } }
+        .onChange(of: player.progress) { _, value in
+            if !editing && !seekPending { slider = value }
+        }
+        .onChange(of: player.seekCompletionToken) { _, _ in
+            // Keep the user's target on screen until the engine acknowledges
+            // the seek or reports that no MusicKit seek method is available.
+            // An earlier seek completion must not overwrite a newer drag.
+            if seekPending {
+                seekPending = false
+                if !editing { slider = player.progress }
+            }
+        }
         .simultaneousGesture(
             DragGesture(minimumDistance: 55).onEnded { value in
                 if value.translation.height > 120 && abs(value.translation.width) < 100 {
@@ -214,9 +226,22 @@ struct NowPlayingView: View {
     private var progressControl: some View {
         VStack(spacing: 7) {
             Slider(
-                value: Binding(get: { editing ? slider : player.progress }, set: { slider = $0 }),
+                value: Binding(
+                    get: { (editing || seekPending) ? slider : player.progress },
+                    set: { slider = $0 }
+                ),
                 in: 0...max(player.duration, 1),
-                onEditingChanged: { value in editing = value; if !value { player.seek(to: slider) } }
+                onEditingChanged: { value in
+                    if value {
+                        editing = true
+                        seekPending = false
+                    } else {
+                        let target = slider
+                        editing = false
+                        seekPending = true
+                        player.seek(to: target)
+                    }
+                }
             )
             .tint(AppSettings.shared.accentTint)
             HStack {
