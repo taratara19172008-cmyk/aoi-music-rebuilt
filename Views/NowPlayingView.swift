@@ -7,6 +7,7 @@ struct NowPlayingView: View {
     @State private var slider = 0.0
     @State private var editing = false
     @State private var seekPending = false
+    @State private var seekGestureID: UUID? = nil
     @State private var showQueue = false
     @State private var showLyrics = false
     @State private var showShare = false
@@ -233,13 +234,27 @@ struct NowPlayingView: View {
                 in: 0...max(player.duration, 1),
                 onEditingChanged: { value in
                     if value {
+                        // A Slider can emit repeated editing callbacks during
+                        // SwiftUI updates. Open exactly one commit gate per drag.
+                        guard !editing else { return }
+                        let gestureID = UUID()
+                        seekGestureID = gestureID
                         editing = true
                         seekPending = false
+                        EngineBridge.shared.appendLog("seek slider drag began id=\(gestureID.uuidString)")
                     } else {
-                        let target = slider
+                        // A release without a matching active drag is ignored.
+                        // This is the single point where the UI may issue a seek.
+                        guard editing, let gestureID = seekGestureID else {
+                            EngineBridge.shared.appendLog("seek slider duplicate/unmatched release ignored")
+                            return
+                        }
+                        let target = min(max(slider, 0), max(player.duration, 0))
                         editing = false
+                        seekGestureID = nil
                         seekPending = true
-                        player.seek(to: target)
+                        EngineBridge.shared.appendLog("seek slider commit id=\(gestureID.uuidString) target=\(String(format: "%.2f", target))s count=1")
+                        player.seek(to: target, requestID: "slider-\(gestureID.uuidString)")
                     }
                 }
             )
