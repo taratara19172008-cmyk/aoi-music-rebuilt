@@ -128,7 +128,18 @@ final class EngineBridge: NSObject, ObservableObject, WKScriptMessageHandler, WK
     private func injectConfiguration(into html: String) -> String {
         let config: [String: Any] = ["developerToken": developerToken, "relayBase": relayBase, "storefront": "cn", "relayEnabled": AppSettings.shared.relayEnabled]
         guard let data = try? JSONSerialization.data(withJSONObject: config), let json = String(data: data, encoding: .utf8) else { return html }
-        let script = "<script>window.AOI_CONFIG=Object.assign({},window.AOI_CONFIG||{},\(json));if(localStorage.getItem('aoi-relay')===null){localStorage.setItem('aoi-relay',window.AOI_CONFIG.relayEnabled===false?'0':'1');}</script>"
+        // Synchronize the native preference on every engine load. This also
+        // overrides the legacy localStorage value that older builds seeded as
+        // enabled by default. A deliberate user opt-in remains persisted in
+        // UserDefaults and is restored here on the next launch.
+        let script = """
+        <script>
+        window.AOI_CONFIG=Object.assign({},window.AOI_CONFIG||{},\(json));
+        try {
+          localStorage.setItem('aoi-relay', window.AOI_CONFIG.relayEnabled === true ? '1' : '0');
+        } catch (_) {}
+        </script>
+        """
         return html.replacingOccurrences(of: "<!--AOI_CONFIG_INJECTION-->", with: script)
     }
 

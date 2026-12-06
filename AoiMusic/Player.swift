@@ -23,6 +23,7 @@ final class Player: ObservableObject {
     @Published private(set) var progress: Double = 0
     @Published private(set) var duration: Double = 0
     @Published private(set) var isPlaying = false
+    @Published private(set) var seekCompletionToken = 0
     // App convention: 0=off, 1=all, 2=one. Engine reports this convention.
     @Published private(set) var repeatMode = 0
     @Published private(set) var isShuffled = false
@@ -49,6 +50,8 @@ final class Player: ObservableObject {
     private let favoritesKey = "aoi.favorite.entities"
     private let tombstoneKey = "aoi.favorite.tombstones"
     private var remoteCommandsInstalled = false
+    private var lastPlaybackSequence = 0
+    private var lastPlaybackSession: String?
     private var lastWidgetArtworkURL: URL?
     private var lockScreenArtworkURL: URL?
     private var widgetArtworkTask: Task<Void, Never>?
@@ -76,7 +79,12 @@ final class Player: ObservableObject {
             storefront = string("storefront", "cn")
             if isAuthorized { Task { await refreshLibrary() } }
         case "state":
-            isPlaying = bool("isPlaying") || string("playbackState").lowercased() == "playing"
+            guard acceptPlaybackSequence(payload) else { break }
+            if let enginePlaying = payload["isPlaying"]?.boolValue {
+                isPlaying = enginePlaying
+            } else {
+                isPlaying = string("playbackState").lowercased() == "playing"
+            }
             if let mode = payload["repeatMode"]?.intValue { repeatMode = min(max(mode, 0), 2) }
             if let value = payload["shuffleMode"]?.boolValue { isShuffled = value }
             if let value = payload["queuePosition"]?.intValue { queuePosition = min(max(value, 0), max(queue.count - 1, 0)) }
@@ -88,12 +96,18 @@ final class Player: ObservableObject {
             }
             publishNowPlaying()
         case "progress":
+            guard acceptPlaybackSequence(payload) else { break }
             progress = max(0, number("currentTime"))
-            duration = max(duration, number("duration"))
+            if number("duration") > 0 { duration = number("duration") }
+            if let enginePlaying = payload["isPlaying"]?.boolValue { isPlaying = enginePlaying }
+            if bool("seekAcknowledged") { seekCompletionToken &+= 1 }
             checkPreviewClip(catalogDuration: number("catalogDuration"), assetDuration: number("assetDuration"))
-            // Keep the lock-screen elapsed time in sync with the engine's
-            // read-only progress feed. This does not issue playback commands.
+            // The progress snapshot carries the engine's authoritative playing
+            // state as well as time. It also advances Lock Screen elapsed time.
             publishNowPlaying()
+        case "seekFailed":
+            bridge.appendLog("seek rejected by engine: \(string("message", "unknown error"))")
+            seekCompletionToken &+= 1
         case "item":
             let id = string("id", currentItem?.id ?? UUID().uuidString)
             let next = MusicItem(id: id, type: "songs", title: string("title", currentItem?.title ?? "未知歌曲"), artistName: string("artistName"), albumName: string("albumName"), artworkURL: URL(string: string("artworkURL")), durationMillis: Int(number("durationMillis")))
@@ -105,6 +119,23 @@ final class Player: ObservableObject {
         case "previewExhausted": handlePreviewExhausted(message)
         default: break
         }
+    }
+
+    private func acceptPlaybackSequence(_ payload: [String: AnyCodable]) -> Bool {
+        if let session = payload["playbackSession"]?.stringValue, !session.isEmpty {
+            if lastPlaybackSession != session {
+                bridge.appendLog("playback snapshot session changed; sequence reset")
+                lastPlaybackSession = session
+                lastPlaybackSequence = 0
+            }
+        }
+        guard let sequence = payload["sequence"]?.intValue, sequence > 0 else { return true }
+        guard sequence > lastPlaybackSequence else {
+            bridge.appendLog("stale playback snapshot dropped sequence=\(sequence) last=\(lastPlaybackSequence)")
+            return false
+        }
+        lastPlaybackSequence = sequence
+        return true
     }
 
     // Observation only. Engine owns every decision about preview recovery.
@@ -140,9 +171,9 @@ final class Player: ObservableObject {
         publishNowPlaying()
     }
 
-    func togglePlayback() { isPlaying ? pause() : play() }
-    func play() { bridge.play(); isPlaying = true; publishNowPlaying() }
-    func pause() { bridge.pause(); isPlaying = false; publishNowPlaying() }
+    func togglePlayback() { bridge.call("togglePlayback") }
+    func play() { bridge.play() }
+    func pause() { bridge.pause() }
     func next() { bridge.next() }
     func previous() { bridge.prev() }
     func seek(to seconds: Double) { bridge.seek(max(0, seconds)) }
@@ -303,6 +334,10 @@ final class Player: ObservableObject {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: progress
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        if !queue.isEmpty {
+            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queue.count
+            info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = min(max(queuePosition, 0), queue.count - 1)
+        }
 
         // Progress updates rebuild the now-playing dictionary. Preserve the
         // already downloaded artwork for the same URL instead of dropping it
@@ -397,6 +432,7 @@ final class Player: ObservableObject {
         center.togglePlayPauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.togglePlayback() }; return .success }
         center.nextTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.next() }; return .success }
         center.previousTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.previous() }; return .success }
+        bridge.appendLog("MPRemoteCommandCenter configured: play/pause + next/previous enabled; seek/skip intervals disabled")
     }
 
     private func installWidgetCommandListener() {

@@ -23,7 +23,7 @@
  */
 (() => {
   const ENGINE_VERSION = '109.21';
-  const CONFIG = Object.assign({ developerToken: '', relayBase: '', storefront: 'cn', relayEnabled: true }, window.AOI_CONFIG || {});
+  const CONFIG = Object.assign({ developerToken: '', relayBase: '', storefront: 'cn', relayEnabled: false }, window.AOI_CONFIG || {});
   const HEAD_WINDOW = 1;
   const COMPLETION_GAP_MS = 300;
   const APPLE_API_ORIGIN = 'https://api.music.apple.com';
@@ -57,6 +57,9 @@
     queueCursor: 0,
     pendingTail: [],
     tailFillScheduled: false,
+    tailFillPromise: null,
+    playbackSequence: 0,
+    playbackSession: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
     activeStationId: null,
     foreground: !document.hidden,
     nativeForeground: true,
@@ -161,8 +164,8 @@
   const relayIsEnabled = () => {
     try {
       const saved = localStorage.getItem(RELAY_STORAGE_KEY);
-      return saved === null ? CONFIG.relayEnabled !== false : saved !== '0';
-    } catch (_) { return CONFIG.relayEnabled !== false; }
+      return saved === null ? CONFIG.relayEnabled === true : saved === '1';
+    } catch (_) { return CONFIG.relayEnabled === true; }
   };
 
   const isRelayEligible = url => {
@@ -187,6 +190,8 @@
       const original = typeof input === 'string' ? input : input?.url || String(input);
       const route = rewriteURL(original);
       const started = performance.now();
+      const method = String(init?.method || input?.method || 'GET').toUpperCase();
+      log(`network fetch start route=${route.via} method=${method} host=${route.host}`);
       let nextInput = input;
       if (route.url !== original) nextInput = input instanceof Request ? new Request(route.url, input) : route.url;
       try {
@@ -201,6 +206,7 @@
     XMLHttpRequest.prototype.open = function(method, url, ...rest) {
       const route = rewriteURL(url);
       this.__aoiRoute = route;
+      this.__aoiMethod = String(method || 'GET').toUpperCase();
       this.__aoiStarted = 0;
       return state.nativeXHROpen.call(this, method, route.url, ...rest);
     };
@@ -208,6 +214,7 @@
       const xhr = this;
       const route = xhr.__aoiRoute || { via: 'direct', host: '' };
       xhr.__aoiStarted = performance.now();
+      log(`network xhr start route=${route.via} method=${xhr.__aoiMethod || 'GET'} host=${route.host}`);
       if (!xhr.__aoiLogInstalled) {
         xhr.__aoiLogInstalled = true;
         xhr.addEventListener('loadend', () => log(`network xhr ${route.via} ${route.host} ${Math.round(performance.now()-(xhr.__aoiStarted||performance.now()))}ms ${xhr.status}`));
@@ -306,36 +313,71 @@
     return instanceValid ? instanceTime : 0;
   };
 
+  const enginePlaying = () => {
+    const player = state.music?.player;
+    if (typeof player?.isPlaying === 'boolean') return player.isPlaying;
+    const value = player?.playbackState;
+    const enumPlaying = window.MusicKit?.PlaybackStates?.playing;
+    if (enumPlaying !== undefined) return value === enumPlaying || String(value).toLowerCase() === 'playing';
+    return String(value).toLowerCase() === 'playing' || Number(value) === 2;
+  };
+
+  const nextPlaybackSequence = () => ++state.playbackSequence;
+
+  const syncMediaSessionPlaybackState = playing => {
+    try {
+      if (navigator.mediaSession && 'playbackState' in navigator.mediaSession) {
+        navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
+      }
+    } catch (error) {
+      log(`MediaSession playbackState update failed: ${error?.message || error}`);
+    }
+  };
+
   const queueIndex = () => {
-    const queue = state.music?.queue;
-    const candidates = [queue?.position, queue?.currentItemIndex, state.music?.player?.queuePosition];
+    const activeId = currentItemId();
+    const logicalIndex = state.appQueueIds.indexOf(activeId);
+    if (logicalIndex >= 0) {
+      if (state.queueCursor !== logicalIndex + 1) {
+        log(`queue cursor reconciled actualItem=${activeId} logicalIndex=${logicalIndex} previousCursor=${state.queueCursor}`);
+        state.queueCursor = logicalIndex + 1;
+      }
+      return logicalIndex;
+    }
+
+    if (activeId && state.appQueueIds.length) {
+      log(`queue item id is not present in appQueueIds; falling back to MusicKit index id=${activeId}`);
+    }
+    const player = state.music?.player;
+    const queue = state.music?.queue || player?.queue;
+    const candidates = [player?.nowPlayingItemIndex, queue?.position, queue?.currentItemIndex, player?.queuePosition];
     for (const value of candidates) {
       const n = Number(value);
       if (Number.isInteger(n) && n >= 0) return n;
     }
-    const id = currentItemId();
-    const index = state.appQueueIds.indexOf(id);
-    return index >= 0 ? index : 0;
+    return 0;
   };
 
   const sendState = () => {
     if (!state.music || !state.ready) return;
-    const p = state.music.player;
+    const player = state.music.player;
     const item = currentItem();
-    const enginePosition = queueIndex();
-    const activeId = mediaId(item);
-    const mappedPosition = state.appQueueIds.indexOf(activeId);
-    const logicalPosition = mappedPosition >= 0 ? mappedPosition : enginePosition;
-    const repeatRaw = Number(state.music.repeatMode ?? state.music.player?.repeatMode ?? 0);
+    const logicalPosition = queueIndex();
+    const enginePosition = Number(player?.nowPlayingItemIndex ?? state.music?.queue?.position ?? logicalPosition);
+    const repeatRaw = Number(state.music.repeatMode ?? player?.repeatMode ?? 0);
     const appRepeat = repeatRaw === 1 ? 2 : repeatRaw === 2 ? 1 : 0;
-    const shuffleRaw = state.music.shuffleMode ?? state.music.player?.shuffleMode;
+    const shuffleRaw = state.music.shuffleMode ?? player?.shuffleMode;
+    const isPlaying = enginePlaying();
+    syncMediaSessionPlaybackState(isPlaying);
     send('state', {
-      isPlaying: Number(p?.playbackState) === 2 || String(p?.playbackState).toLowerCase() === 'playing',
-      playbackState: p?.playbackState,
+      playbackSession: state.playbackSession,
+      sequence: nextPlaybackSequence(),
+      isPlaying,
+      playbackState: player?.playbackState,
       repeatMode: appRepeat,
       shuffleMode: !!shuffleRaw && Number(shuffleRaw) !== 0,
       queuePosition: logicalPosition,
-      engineQueuePosition: enginePosition,
+      engineQueuePosition: Number.isFinite(enginePosition) ? enginePosition : logicalPosition,
       queueOffset: state.queueOffset,
       queueCount: state.appQueueIds.length,
       queueIDs: state.appQueueIds.slice(),
@@ -439,14 +481,29 @@
   };
 
   const topUpQueue = async () => {
-    if (!state.ready || !state.music || state.tailFillScheduled || !state.pendingTail.length) return;
+    if (!state.ready || !state.music) return false;
+    if (state.tailFillPromise) {
+      await state.tailFillPromise;
+      return state.pendingTail.length === 0;
+    }
+    if (!state.pendingTail.length) return true;
+
     state.tailFillScheduled = true;
-    try {
+    const fillPromise = (async () => {
       while (state.pendingTail.length) {
         const batch = state.pendingTail.splice(0, MAX_PLAY_LATER_BATCH);
         await mutate(() => playLaterResolvedBatch(batch));
       }
-    } finally { state.tailFillScheduled = false; }
+    })();
+    state.tailFillPromise = fillPromise;
+
+    try {
+      await fillPromise;
+      return state.pendingTail.length === 0;
+    } finally {
+      if (state.tailFillPromise === fillPromise) state.tailFillPromise = null;
+      state.tailFillScheduled = false;
+    }
   };
 
   const queueSignature = ids => ids.join('|');
@@ -510,49 +567,223 @@
     }));
   };
 
-  const play = async () => op(async () => { if (!state.music || !state.ready) return false; await state.music.play(); sendState(); return true; });
-  const pause = async () => op(async () => { if (!state.music || !state.ready) return false; await state.music.pause(); sendState(); return true; });
-
-  const next = async () => op(async () => {
+  const play = async () => op(async () => {
     if (!state.music || !state.ready) return false;
-    if (typeof state.music.skipToNextItem === 'function') await state.music.skipToNextItem();
-    else if (state.appQueueIds.length > 1) {
-      await mutate(async () => {
-        const rotated = state.appQueueIds.slice(1).concat(state.appQueueIds[0]);
-        state.appQueueIds = rotated;
-        state.queueOffset = (state.queueOffset + 1) % rotated.length;
-        await setQueueDroppingBad(rotated, rotated[0]);
-        state.pendingTail = rotated.slice(1);
-      });
-      void topUpQueue();
+    await state.music.play();
+    sendState();
+    sendProgress(false);
+    return true;
+  });
+
+  const pause = async () => op(async () => {
+    if (!state.music || !state.ready) return false;
+    await state.music.pause();
+    sendState();
+    sendProgress(false);
+    return true;
+  });
+
+  const togglePlayback = () => op(async () => {
+    if (!state.music || !state.ready) return false;
+    if (enginePlaying()) {
+      await state.music.pause();
+      log('togglePlayback resolved action=pause from MusicKit player state');
+    } else {
+      await state.music.play();
+      log('togglePlayback resolved action=play from MusicKit player state');
     }
     sendState();
+    sendProgress(false);
     return true;
+  });
+
+  const waitForTrackChange = async (previousId, expectedId, direction) => {
+    const deadline = Date.now() + 1600;
+    let latestId = currentItemId();
+    while (Date.now() < deadline) {
+      latestId = currentItemId();
+      if (latestId && latestId !== previousId) {
+        const actualIndex = state.appQueueIds.indexOf(latestId);
+        if (actualIndex >= 0) state.queueCursor = actualIndex + 1;
+        if (expectedId && latestId !== expectedId) {
+          log(`${direction} completed on unexpected item expected=${expectedId} actual=${latestId}; logical queue position reconciled`);
+        } else {
+          log(`${direction} confirmed item=${latestId} logicalIndex=${actualIndex}`);
+        }
+        return true;
+      }
+      await sleep(40);
+    }
+    log(`${direction} not confirmed within 1600ms previous=${previousId || 'none'} expected=${expectedId || 'unknown'} actual=${latestId || 'none'}`);
+    return false;
+  };
+
+  const invokeQueueSkip = async direction => {
+    const methodName = direction === 'next' ? 'skipToNextItem' : 'skipToPreviousItem';
+    const player = state.music?.player;
+    const owners = [[player, 'MusicKit.Player'], [state.music, 'MusicKit instance compatibility fallback']];
+    for (const [owner, label] of owners) {
+      const method = owner?.[methodName];
+      if (typeof method !== 'function') continue;
+      try {
+        await method.call(owner);
+        log(`${direction} invoked ${label}.${methodName}`);
+        return true;
+      } catch (error) {
+        log(`${direction} ${label}.${methodName} rejected: ${error?.message || error}`);
+        return false;
+      }
+    }
+    log(`${direction} unavailable: neither MusicKit.Player nor MusicKit instance exposes ${methodName}`);
+    return false;
+  };
+
+  const next = async () => op(async () => {
+    if (!state.music || !state.ready) {
+      log('next ignored: engine is not ready');
+      return false;
+    }
+
+    // Complete the one-time queue tail fill before navigating to a logical
+    // item that may currently be outside the HEAD_WINDOW.
+    try {
+      if (state.tailFillPromise) await state.tailFillPromise;
+      else if (state.pendingTail.length) await topUpQueue();
+    } catch (error) {
+      log(`next blocked: queue tail fill failed: ${error?.message || error}`);
+      sendState();
+      return false;
+    }
+
+    const previousId = currentItemId();
+    const logicalIndex = state.appQueueIds.indexOf(previousId);
+    let expectedId = null;
+
+    if (state.appQueueIds.length) {
+      if (logicalIndex < 0) {
+        log(`next held: actual item ${previousId || 'unknown'} is not mapped in appQueueIds`);
+        sendState();
+        return false;
+      }
+      const repeatAll = Number(state.music.repeatMode ?? state.music.player?.repeatMode ?? 0) === 2;
+      if (logicalIndex >= state.appQueueIds.length - 1 && !repeatAll) {
+        log(`next boundary: already at last logical item index=${logicalIndex}; queue unchanged`);
+        sendState();
+        return false;
+      }
+      expectedId = state.appQueueIds[(logicalIndex + 1) % state.appQueueIds.length];
+    }
+
+    const invoked = await invokeQueueSkip('next');
+    if (!invoked) {
+      sendState();
+      return false;
+    }
+
+    const changed = await waitForTrackChange(previousId, expectedId, 'next');
+    sendItem(currentItem());
+    sendState();
+    if (!changed) log('next result: no confirmed track transition; no queue rebuild was attempted');
+    return changed;
   });
 
   const prev = async () => op(async () => {
-    if (!state.music || !state.ready) return false;
-    if (playbackTime() > 3 && typeof state.music.seekToTime === 'function') await state.music.seekToTime(0);
-    else if (typeof state.music.skipToPreviousItem === 'function') await state.music.skipToPreviousItem();
-    else if (state.appQueueIds.length > 1) {
-      const last = state.appQueueIds[state.appQueueIds.length - 1];
-      await mutate(async () => {
-        state.appQueueIds = [last, ...state.appQueueIds.slice(0, -1)];
-        state.queueOffset = (state.queueOffset - 1 + state.appQueueIds.length) % state.appQueueIds.length;
-        await setQueueDroppingBad(state.appQueueIds, last);
-        state.pendingTail = state.appQueueIds.slice(1);
-      });
-      void topUpQueue();
+    if (!state.music || !state.ready) {
+      log('previous ignored: engine is not ready');
+      return false;
     }
+
+    const currentTime = playbackTime();
+    if (currentTime > 3) {
+      try {
+        const restarted = await performSeek(0, 'previous-restart');
+        if (restarted !== false) {
+          sendProgress(false, 0, true);
+          sendState();
+          return true;
+        }
+      } catch (error) {
+        log(`previous restart failed: ${error?.message || error}`);
+        send('error', { message: `previous restart: ${error?.message || error}` });
+      }
+      return false;
+    }
+
+    const previousId = currentItemId();
+    const logicalIndex = state.appQueueIds.indexOf(previousId);
+    let expectedId = null;
+
+    if (state.appQueueIds.length) {
+      if (logicalIndex < 0) {
+        log(`previous held: actual item ${previousId || 'unknown'} is not mapped in appQueueIds`);
+        sendState();
+        return false;
+      }
+      const repeatAll = Number(state.music.repeatMode ?? state.music.player?.repeatMode ?? 0) === 2;
+      if (logicalIndex <= 0 && !repeatAll) {
+        log('previous boundary: already at first logical item and playhead is within 3s; queue unchanged');
+        sendState();
+        return false;
+      }
+      expectedId = state.appQueueIds[(logicalIndex - 1 + state.appQueueIds.length) % state.appQueueIds.length];
+    }
+
+    const invoked = await invokeQueueSkip('previous');
+    if (!invoked) {
+      sendState();
+      return false;
+    }
+
+    const changed = await waitForTrackChange(previousId, expectedId, 'previous');
+    sendItem(currentItem());
     sendState();
-    return true;
+    if (!changed) log('previous result: no confirmed track transition; no queue rebuild was attempted');
+    return changed;
   });
 
+  const performSeek = async (rawSeconds, source = 'seek') => {
+    if (!state.music || !state.ready) throw new Error('MusicKit player is not ready');
+    const requested = Number(rawSeconds);
+    if (!Number.isFinite(requested) || requested < 0) throw new Error(`invalid seek target: ${rawSeconds}`);
+    const duration = assetDuration() || catalogDuration(currentItem());
+    const target = duration > 0 ? Math.min(requested, duration) : requested;
+    const player = state.music.player;
+
+    // MusicKit JS v3 declares seekToTime on MusicKit.Player. The instance-level
+    // form is retained only as a compatibility fallback for older integrations.
+    const candidates = [
+      [player, 'MusicKit.Player.seekToTime'],
+      [state.music, 'MusicKit instance.seekToTime']
+    ];
+    let selected = null;
+    for (const [owner, label] of candidates) {
+      if (typeof owner?.seekToTime === 'function') {
+        selected = { owner, label, method: owner.seekToTime };
+        break;
+      }
+    }
+    if (!selected) throw new Error('seek unavailable: MusicKit.Player.seekToTime and MusicKit instance.seekToTime are both missing');
+
+    await selected.method.call(selected.owner, target);
+    log(`${source} completed via ${selected.label} target=${target.toFixed(2)}s`);
+    return target;
+  };
+
   const seek = async seconds => op(async () => {
-    const target = Math.max(0, Number(seconds) || 0);
-    if (typeof state.music?.seekToTime === 'function') await state.music.seekToTime(target);
-    else if (typeof state.music?.player?.seekToTime === 'function') await state.music.player.seekToTime(target);
-    sendProgress();
+    try {
+      const target = await performSeek(seconds, 'seek');
+      // Send the requested playhead immediately after the seek Promise settles;
+      // the following read-only poll confirms the live value from MusicKit.
+      sendProgress(false, target, true);
+      sendState();
+      return true;
+    } catch (error) {
+      const message = error?.message || String(error);
+      log(`seek failed: ${message}`);
+      send('seekFailed', { message });
+      send('error', { message: `seek: ${message}` });
+      return false;
+    }
   });
 
   const jumpTo = async index => op(async () => mutate(async () => {
@@ -580,7 +811,7 @@
   const setShuffle = enabled => op(async () => { state.music.shuffleMode = enabled ? 1 : 0; sendState(); });
   const setRelayEnabled = enabled => {
     try { localStorage.setItem(RELAY_STORAGE_KEY, enabled ? '1' : '0'); } catch (_) {}
-    log(`relay preference changed enabled=${!!enabled}; applies to subsequent requests`);
+    log(`relay preference changed enabled=${!!enabled}; ${enabled ? 'eligible Apple Music requests will use the configured relay' : 'eligible Apple Music requests will use direct routing'}; applies to subsequent requests`);
   };
 
   const authState = () => {
@@ -729,33 +960,40 @@
     void rebuildCurrentQueueForPreview(id);
   };
 
-  const sendProgress = (allowPreviewObservation = true) => {
+  const sendProgress = (allowPreviewObservation = true, currentTimeOverride = null, seekAcknowledged = false) => {
     if (!state.ready || !state.music) return;
     const item = currentItem();
     const exp = catalogDuration(item);
     const asset = assetDuration();
-    const currentTime = playbackTime();
+    const currentTime = currentTimeOverride !== null && Number.isFinite(Number(currentTimeOverride))
+      ? Math.max(0, Number(currentTimeOverride))
+      : playbackTime();
     const duration = asset || exp;
+    const isPlaying = enginePlaying();
     state.lastProgressAt = Date.now();
-    send('progress', { currentTime, duration, assetDuration: asset, catalogDuration: exp });
-    // The 500ms fallback poll is strictly read-only. Preview recovery remains
-    // attached only to the existing event/preview tick path and is never
-    // triggered by the new progress fallback timer.
+    syncMediaSessionPlaybackState(isPlaying);
+    send('progress', {
+      playbackSession: state.playbackSession,
+      sequence: nextPlaybackSequence(),
+      currentTime,
+      duration,
+      assetDuration: asset,
+      catalogDuration: exp,
+      isPlaying,
+      seekAcknowledged
+    });
     if (allowPreviewObservation) previewHealTick();
   };
 
   const installProgressPolling = () => {
     if (state.progressTimer) clearInterval(state.progressTimer);
     state.progressTimer = setInterval(() => {
-      if (!state.ready || !state.music) return;
-      const player = state.music.player;
-      const stateValue = player?.playbackState;
-      const playing = player?.isPlaying === true
-        || Number(stateValue) === 2
-        || String(stateValue || '').toLowerCase() === 'playing';
-      if (playing) sendProgress(false);
+      if (!state.ready || !state.music || !currentItem()) return;
+      // Read-only snapshot: includes playing/paused state even if the event
+      // subscription did not fire. No play, pause, seek or queue method runs here.
+      sendProgress(false);
     }, 500);
-    log('read-only playback progress polling installed interval=500ms');
+    log('read-only playback state/progress polling installed interval=500ms');
   };
 
   const installEvents = () => {
@@ -787,6 +1025,36 @@
     document.addEventListener('encrypted', mediaKeyLog, true);
     document.addEventListener('webkitneedkey', mediaKeyLog, true);
     bind('playbackTargetAvailableDidChange', event => log(`playback target changed ${JSON.stringify(event || {})}`));
+  };
+
+  const installMediaSessionActions = () => {
+    const mediaSession = navigator.mediaSession;
+    if (!mediaSession || typeof mediaSession.setActionHandler !== 'function') {
+      log('MediaSession unavailable in this WKWebView; native MPRemoteCommandCenter remains active');
+      return;
+    }
+
+    const set = (action, handler) => {
+      try {
+        mediaSession.setActionHandler(action, handler);
+        log(`MediaSession action configured action=${action} handler=${handler ? 'installed' : 'cleared'}`);
+      } catch (error) {
+        log(`MediaSession action configuration failed action=${action}: ${error?.message || error}`);
+      }
+    };
+
+    // Publish track navigation explicitly. WebKit may otherwise infer
+    // skip/seek controls from the underlying media element and show +/-10s.
+    set('previoustrack', () => { void prev().catch(error => log(`MediaSession previous failed: ${error?.message || error}`)); });
+    set('nexttrack', () => { void next().catch(error => log(`MediaSession next failed: ${error?.message || error}`)); });
+    set('play', () => { void play().catch(error => log(`MediaSession play failed: ${error?.message || error}`)); });
+    set('pause', () => { void pause().catch(error => log(`MediaSession pause failed: ${error?.message || error}`)); });
+
+    // Explicitly clear seek handlers so the WebKit Media Session does not
+    // advertise time-skip buttons alongside native track-navigation commands.
+    set('seekbackward', null);
+    set('seekforward', null);
+    set('seekto', null);
   };
 
   const initMK = async () => {
@@ -833,6 +1101,7 @@
           state.music = instance;
           reportInit('installingEvents', `attempt ${attempt}: installing playback and authorization listeners`);
           installEvents();
+          installMediaSessionActions();
           state.ready = true;
           state.initializing = false;
           state.lastError = null;
@@ -923,10 +1192,11 @@
   });
 
   installNetworkDiagnostics();
+  log(`network routing initialized mode=${relayIsEnabled() && !!CONFIG.relayBase ? 'relay-opt-in' : 'direct'} relayConfigured=${!!CONFIG.relayBase}`);
 
   const engineMethods = {
     initMK, authorize, unauthorize, sendAuth, authState, healthCheck, recoverAuth,
-    playQueue, playStation, play, pause, next, prev, seek, jumpTo,
+    playQueue, playStation, play, pause, togglePlayback, next, prev, seek, jumpTo,
     setRepeat, setShuffle, setRelayEnabled, foreground, previewHealTick,
     notifyDOMDialog, blockAlert
   };
