@@ -13,6 +13,7 @@ struct TogglePlaybackIntent: AudioPlaybackIntent {
         return .result()
     }
 }
+
 struct NextPlaybackIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "下一首"
     static var description = IntentDescription("播放下一首歌曲")
@@ -25,6 +26,7 @@ struct NextPlaybackIntent: AudioPlaybackIntent {
         return .result()
     }
 }
+
 struct PreviousPlaybackIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "上一首"
     static var description = IntentDescription("播放上一首歌曲")
