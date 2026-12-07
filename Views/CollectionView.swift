@@ -33,6 +33,7 @@ struct CollectionView: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 24))
                     .overlay(RoundedRectangle(cornerRadius: 24).stroke(.white.opacity(0.28), lineWidth: 1))
+                    .musicItemContextMenu(item)
 
                     HStack(spacing: 10) {
                         Button { player.playSongs(tracks) } label: {
@@ -337,6 +338,7 @@ private struct AddSongsToPlaylistSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .musicItemContextMenu(item)
         .listRowBackground(Color.clear)
     }
 

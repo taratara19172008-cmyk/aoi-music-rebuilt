@@ -18,19 +18,23 @@ struct NowPlayingView: View {
 
     var body: some View {
         ZStack {
-            // Opaque base layer prevents the underlying tab (especially
-            // Settings text) from bleeding through the full-screen player.
-            Color(uiColor: .systemBackground).ignoresSafeArea()
-            nowPlayingBackdrop
             if let item {
                 VStack(spacing: 0) {
+                    // This content stays inside the system-provided container
+                    // safe area. The fixed header is outside the scrolling area.
                     header
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 56)
+                        .padding(.top, 4)
+                        .zIndex(1)
+
                     ScrollView(showsIndicators: false) {
                         VStack(spacing: 22) {
                             hero(item)
                                 .frame(height: 330)
                                 .padding(.horizontal, 22)
                                 .padding(.top, 12)
+                                .musicItemContextMenu(item)
                             metadata(item)
                             progressControl
                             controls
@@ -39,9 +43,21 @@ struct NowPlayingView: View {
                         .padding(.bottom, 40)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
                 ContentUnavailableView(AoiStrings.value("noPlaying"), systemImage: "music.note", description: Text(AoiStrings.value("noPlayingDetail")))
             }
+        }
+        // Full-screen artwork and color treatment are background-only. They
+        // extend beneath system bars without expanding or hit-testing the
+        // safe-area-bounded player content above.
+        .background {
+            ZStack {
+                Color(uiColor: .systemBackground)
+                nowPlayingBackdrop
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
         }
         .task(id: item?.id) { await updateCoverPalette(for: item) }
         .sheet(isPresented: $showQueue) { QueueView().presentationDetents([.medium, .large]).presentationBackground(.ultraThinMaterial) }

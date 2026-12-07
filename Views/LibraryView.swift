@@ -150,5 +150,6 @@ private struct LibraryItemCard: View {
             .aoiGlass(radius: 16, interactive: true)
         }
         .buttonStyle(.plain)
+        .musicItemContextMenu(item)
     }
 }

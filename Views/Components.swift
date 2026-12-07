@@ -119,6 +119,7 @@ struct AlbumCard: View {
             .aoiGlass(radius: 18, interactive: true)
         }
         .buttonStyle(.plain)
+        .musicItemContextMenu(item)
     }
 }
 
@@ -137,6 +138,7 @@ struct PlaylistCard: View {
             .aoiGlass(radius: 18, interactive: true)
         }
         .buttonStyle(.plain)
+        .musicItemContextMenu(item)
     }
 }
 
@@ -178,15 +180,19 @@ struct TrackRow: View {
                     ArtworkView(url: item.artworkURL, size: 48, cornerRadius: 8)
                     VStack(alignment: .leading, spacing: 3) {
                         MarqueeText(text: item.title, font: .system(size: 15, weight: .medium), color: isCurrent ? AppSettings.shared.accentTint : .primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         Text(item.artistName.isEmpty ? item.albumName : item.artistName)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     Spacer(minLength: 3)
                     if isCurrent { Image(systemName: "waveform").foregroundStyle(AppSettings.shared.accentTint) }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(0)
 
             Menu {
                 Button { Player.shared.playSongs([item]) } label: { Label(AoiStrings.value("playNow"), systemImage: "play.fill") }
@@ -206,7 +212,116 @@ struct TrackRow: View {
             .buttonStyle(.plain)
         }
         .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        .musicItemContextMenu(item)
+    }
+}
+
+struct MusicItemContextMenuModifier: ViewModifier {
+    let item: MusicItem
+    @ObservedObject private var player = Player.shared
+    @State private var showAddToPlaylist = false
+    @State private var showShare = false
+
+    private var isSong: Bool { item.isPlayableSong }
+    private var canInsertIntoQueue: Bool {
+        guard let current = player.currentItem else { return false }
+        return !current.type.contains("station")
+    }
+    private var canShowMenu: Bool {
+        item.type.contains("song") || item.type.contains("album") || item.type.contains("playlist") || item.type.contains("artist")
+    }
+
+    func body(content: Content) -> some View {
+        Group {
+            if canShowMenu {
+                content
+                    .contextMenu {
+                        Button { player.playMusicItem(item) } label: {
+                            Label(AoiStrings.value("playNow"), systemImage: "play.fill")
+                        }
+                        if canInsertIntoQueue {
+                            Button { player.enqueueMusicItem(item, placement: .next) } label: {
+                                Label(AoiStrings.value("playNext"), systemImage: "arrowshape.turn.up.right")
+                            }
+                            Button { player.enqueueMusicItem(item, placement: .later) } label: {
+                                Label(AoiStrings.value("playLater"), systemImage: "list.bullet")
+                            }
+                            Divider()
+                        }
+                        Button { showAddToPlaylist = true } label: {
+                            Label(AoiStrings.value("addToPlaylist"), systemImage: "text.badge.plus")
+                        }
+                        Button { player.toggleFavorite(item) } label: {
+                            Label(
+                                player.isFavorite(item) ? AoiStrings.value("removeFavorite") : AoiStrings.value("addToFavorites"),
+                                systemImage: player.isFavorite(item) ? "heart.slash" : "heart"
+                            )
+                        }
+                        Button { showShare = true } label: {
+                            Label(AoiStrings.value("share"), systemImage: "square.and.arrow.up")
+                        }
+                        if isSong {
+                            if !item.albumName.isEmpty {
+                                Button {
+                                    Player.shared.openRelatedItem(type: "albums", title: item.albumName)
+                                } label: {
+                                    Label(AoiStrings.value("viewAlbum"), systemImage: "square.stack")
+                                }
+                            }
+                            if !item.artistName.isEmpty {
+                                Button {
+                                    Player.shared.openRelatedItem(type: "artists", title: item.artistName)
+                                } label: {
+                                    Label(AoiStrings.value("viewArtist"), systemImage: "person.crop.circle")
+                                }
+                            }
+                        }
+                    } preview: {
+                        MusicItemContextPreview(item: item)
+                    }
+                    .sheet(isPresented: $showAddToPlaylist) {
+                        AddToPlaylistSheet(item: item)
+                            .presentationDetents([.medium, .large])
+                            .presentationBackground(.ultraThinMaterial)
+                    }
+                    .sheet(isPresented: $showShare) {
+                        ShareSheet(items: ShareService.payload(for: item))
+                            .presentationDetents([.medium])
+                            .presentationBackground(.ultraThinMaterial)
+                    }
+            } else {
+                content
+            }
+        }
+    }
+}
+
+extension View {
+    func musicItemContextMenu(_ item: MusicItem) -> some View {
+        modifier(MusicItemContextMenuModifier(item: item))
+    }
+}
+
+private struct MusicItemContextPreview: View {
+    let item: MusicItem
+    var body: some View {
+        HStack(spacing: 13) {
+            ArtworkView(url: item.artworkURL, size: 68, cornerRadius: 10)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.title).font(.headline).lineLimit(2)
+                Text(item.artistName.isEmpty ? AoiStrings.value(item.type.contains("playlist") ? "playlist" : item.type.contains("artist") ? "artists" : item.type.contains("album") ? "albums" : "songs") : item.artistName)
+                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                if !item.albumName.isEmpty {
+                    Text(item.albumName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .frame(width: 300, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 
@@ -241,6 +356,14 @@ struct MarqueeText: View {
             .onChange(of: text) { _, _ in measure(container: proxy.size.width) }
         }
         .frame(height: 22)
+        .clipped()
+        .onDisappear {
+            animationTask?.cancel()
+            animationTask = nil
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { offset = 0 }
+        }
     }
 
     private func measure(container: CGFloat) {
@@ -248,7 +371,9 @@ struct MarqueeText: View {
         measuredContainerWidth = container
         let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 15, weight: .medium)]
         textWidth = ceil((text as NSString).size(withAttributes: attributes).width)
-        offset = 0
+        var reset = Transaction()
+        reset.disablesAnimations = true
+        withTransaction(reset) { offset = 0 }
         guard textWidth > container + 2 else { return }
         let distance = textWidth + 30
         let duration = max(5, Double(distance / 22))
@@ -266,6 +391,16 @@ struct MiniPlayerView: View {
     @ObservedObject var player = Player.shared
 
     var body: some View {
+        Group {
+            if let item = player.currentItem {
+                content.musicItemContextMenu(item)
+            } else {
+                content
+            }
+        }
+    }
+
+    private var content: some View {
         HStack(spacing: 10) {
             Button { player.showNowPlaying = true } label: {
                 HStack(spacing: 10) {
@@ -434,7 +569,7 @@ struct QueueView: View {
     @ObservedObject var player = Player.shared
     var body: some View {
         NavigationStack {
-            List(Array(player.queue.enumerated()), id: \.element.id) { index, item in
+            List(Array(player.queue.enumerated()), id: \.offset) { index, item in
                 TrackRow(item: item, index: index, isCurrent: index == player.queuePosition) {
                     player.jumpToQueue(index: index)
                 }
@@ -462,7 +597,14 @@ struct AddToPlaylistSheet: View {
                 Button { creating = true } label: { Label(AoiStrings.value("createPlaylist"), systemImage: "plus") }
                 ForEach(player.libraryPlaylists) { playlist in
                     Button {
-                        Task { try? await player.addSong(item, to: playlist.id); dismiss() }
+                        Task {
+                            do {
+                                try await player.addMusicItem(item, to: playlist.id)
+                                dismiss()
+                            } catch {
+                                EngineBridge.shared.appendLog("context menu add-to-playlist failed item=\(item.id): \(error.localizedDescription)")
+                            }
+                        }
                     } label: { Label(playlist.title, systemImage: "music.note.list") }
                 }
             }
@@ -474,11 +616,14 @@ struct AddToPlaylistSheet: View {
                 TextField(AoiStrings.value("playlistName"), text: $name)
                 Button(AoiStrings.value("create")) {
                     Task {
-                        if let id = try? await APIClient.shared.createPlaylist(name: name), !id.isEmpty {
-                            try? await APIClient.shared.addSongs([item.id], to: id)
+                        do {
+                            let id = try await APIClient.shared.createPlaylist(name: name)
+                            guard !id.isEmpty else { throw APIError.noCatalogMatches }
+                            try await player.addMusicItem(item, to: id)
+                            dismiss()
+                        } catch {
+                            EngineBridge.shared.appendLog("context menu create/add playlist failed item=\(item.id): \(error.localizedDescription)")
                         }
-                        await player.refreshLibrary()
-                        dismiss()
                     }
                 }
                 Button(AoiStrings.value("cancel"), role: .cancel) {}
@@ -532,5 +677,6 @@ struct SongRecommendationCard: View {
         }
         .padding(10)
         .aoiGlass(radius: 17, interactive: true)
+        .musicItemContextMenu(item)
     }
 }

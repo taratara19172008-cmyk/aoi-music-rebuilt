@@ -17,6 +17,7 @@ struct ArtistView: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 24))
                 .overlay(RoundedRectangle(cornerRadius: 24).stroke(.white.opacity(0.28), lineWidth: 1))
+                .musicItemContextMenu(artist)
 
                 HStack(spacing: 12) {
                     Button { Player.shared.playSongs(songs) } label: {
