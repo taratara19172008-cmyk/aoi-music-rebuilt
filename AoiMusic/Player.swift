@@ -11,6 +11,11 @@ private func aoiWidgetCommandCallback(_ center: CFNotificationCenter?, _ observe
     Task { @MainActor in player.consumePendingWidgetCommand() }
 }
 
+enum MusicQueueInsertionPlacement: String {
+    case next
+    case later
+}
+
 @MainActor
 final class Player: ObservableObject {
     static let shared = Player()
@@ -74,6 +79,7 @@ final class Player: ObservableObject {
     private var lastInterpolationHeartbeatUptime: TimeInterval = 0
     private var lockScreenArtworkURL: URL?
     private var widgetArtworkTask: Task<Void, Never>?
+    private var pendingQueueInsertions: [String: (items: [MusicItem], placement: MusicQueueInsertionPlacement)] = [:]
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: historyKey), let values = try? JSONDecoder().decode([SearchHistoryEntry].self, from: data) { searchHistory = values }
@@ -125,6 +131,31 @@ final class Player: ObservableObject {
             // The interpolated display playhead is also used for Now Playing;
             // audio transport is never changed by this local display clock.
             publishNowPlaying()
+        case "queueInsertionResult":
+            let requestID = string("requestID")
+            guard let pending = pendingQueueInsertions.removeValue(forKey: requestID) else {
+                bridge.appendLog("queue insertion result has no pending request id=\(requestID)")
+                break
+            }
+            if bool("success") {
+                let acceptedIDs = (payload["ids"]?.value as? [AnyCodable])?.compactMap(\.stringValue) ?? pending.items.map(\.id)
+                let acceptedSet = Set(acceptedIDs)
+                let acceptedItems = pending.items.filter { acceptedSet.contains($0.id) }
+                guard !acceptedItems.isEmpty else {
+                    bridge.appendLog("queue insertion reported success but returned no mappable items id=\(requestID)")
+                    break
+                }
+                switch pending.placement {
+                case .next:
+                    let insertionIndex = min(max(queuePosition + 1, 0), queue.count)
+                    queue.insert(contentsOf: acceptedItems, at: insertionIndex)
+                case .later:
+                    queue.append(contentsOf: acceptedItems)
+                }
+                bridge.appendLog("queue insertion committed to Swift queue id=\(requestID) placement=\(pending.placement.rawValue) items=\(acceptedItems.count)/\(pending.items.count)")
+            } else {
+                bridge.appendLog("queue insertion rejected id=\(requestID): \(string("message", "unknown error"))")
+            }
         case "seekFailed":
             bridge.appendLog("seek rejected by engine id=\(string("requestId", "unknown")): \(string("message", "unknown error"))")
             seekCompletionToken &+= 1
@@ -353,6 +384,142 @@ final class Player: ObservableObject {
         bridge.playStation(station.id)
         showNowPlaying = true
         publishNowPlaying()
+    }
+
+    func playMusicItem(_ item: MusicItem) {
+        if item.isPlayableSong {
+            playSongs([item])
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let songs = try await self.playableSongs(for: item)
+                guard !songs.isEmpty else {
+                    self.bridge.appendLog("context action play found no playable songs item=\(item.id) type=\(item.type)")
+                    return
+                }
+                self.playSongs(songs)
+            } catch {
+                self.bridge.appendLog("context action play failed item=\(item.id) type=\(item.type): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func enqueueMusicItem(_ item: MusicItem, placement: MusicQueueInsertionPlacement) {
+        // With no active track there is no current-entry anchor for Play Next.
+        // Start the selected item instead of exposing a no-op queue action.
+        if currentItem == nil || currentItem?.type.contains("station") == true {
+            playMusicItem(item)
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let songs = try await self.playableSongs(for: item)
+                guard !songs.isEmpty else { throw APIError.noCatalogMatches }
+
+                let isCatalogContainer = (item.type.contains("album") || item.type.contains("playlist"))
+                    && !item.type.hasPrefix("library-")
+                let descriptorURLs: [String]
+                if isCatalogContainer, let url = item.url {
+                    descriptorURLs = [url.absoluteString]
+                } else {
+                    var values: [String] = []
+                    for song in songs {
+                        let resolved: MusicItem
+                        if song.type.hasPrefix("library-") || song.id.hasPrefix("i.") {
+                            guard let catalog = await self.api.resolveCatalogID(song, currentStorefront: self.storefront) else {
+                                throw APIError.noCatalogMatches
+                            }
+                            resolved = catalog
+                        } else {
+                            resolved = song
+                        }
+                        guard let url = resolved.url else { throw APIError.noCatalogMatches }
+                        values.append(url.absoluteString)
+                    }
+                    descriptorURLs = values
+                }
+
+                guard !descriptorURLs.isEmpty else { throw APIError.noCatalogMatches }
+                let requestID = UUID().uuidString
+                self.pendingQueueInsertions[requestID] = (songs, placement)
+                self.bridge.enqueueItems(
+                    descriptorURLs,
+                    ids: songs.map(\.id),
+                    placement: placement.rawValue,
+                    requestID: requestID
+                )
+                self.bridge.appendLog("context queue action dispatched item=\(item.id) type=\(item.type) placement=\(placement.rawValue) descriptors=\(descriptorURLs.count) tracks=\(songs.count) request=\(requestID)")
+            } catch {
+                self.bridge.appendLog("context queue action failed item=\(item.id) type=\(item.type) placement=\(placement.rawValue): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func addMusicItem(_ item: MusicItem, to playlistID: String) async throws {
+        let songs = try await playableSongs(for: item)
+        guard !songs.isEmpty else { throw APIError.noCatalogMatches }
+        try await api.addSongs(songs, to: playlistID, storefront: storefront)
+        await refreshLibrary()
+    }
+
+    func openRelatedItem(type: String, title: String) {
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let category: SearchCategory = type == "artists" ? .artists : .albums
+                let candidates = try await self.api.search(title, category: category, storefront: self.storefront, limit: 10)
+                guard let candidate = candidates.first,
+                      let resolved = await self.api.resolveCatalogID(candidate, currentStorefront: self.storefront) else {
+                    self.bridge.appendLog("context related-item lookup returned no match type=\(type) title=\(title)")
+                    return
+                }
+                self.selectedItemForDetail = resolved
+            } catch {
+                self.bridge.appendLog("context related-item lookup failed type=\(type) title=\(title): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func playableSongs(for item: MusicItem) async throws -> [MusicItem] {
+        if item.isPlayableSong { return [item] }
+
+        if item.type.contains("album") {
+            let album: MusicItem
+            if item.type.hasPrefix("library-") {
+                guard let resolved = await api.resolveCatalogID(item, currentStorefront: storefront) else {
+                    throw APIError.noCatalogMatches
+                }
+                album = resolved
+            } else {
+                album = item
+            }
+            return try await api.albumTracks(album.id, storefront: storefront)
+        }
+
+        if item.type.contains("playlist") {
+            if item.type.hasPrefix("library-") {
+                return try await api.playlistTracks(item.id)
+            }
+            return try await api.catalogPlaylistTracks(item.id, storefront: storefront)
+        }
+
+        if item.type.contains("artist") {
+            let artist: MusicItem
+            if item.type.hasPrefix("library-") {
+                let matches = try await api.search(item.title, category: .artists, storefront: storefront, limit: 10)
+                guard let match = matches.first else { throw APIError.noCatalogMatches }
+                artist = match
+            } else {
+                artist = item
+            }
+            return try await api.artistTopSongs(artist.id, storefront: storefront)
+        }
+
+        throw APIError.noCatalogMatches
     }
 
     func togglePlayback() { bridge.call("togglePlayback") }

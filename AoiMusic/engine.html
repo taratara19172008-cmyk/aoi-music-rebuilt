@@ -17,12 +17,12 @@
 'use strict';
 
 /*
- * AoiMusic Engine 109.25
+ * AoiMusic Engine 109.26
  * Playback invariants retained: ID-only setQueue, serialized op chain,
  * mutually-exclusive queue mutation, one preview repair, fail-closed recovery.
  */
 (() => {
-  const ENGINE_VERSION = '109.25';
+  const ENGINE_VERSION = '109.26';
   const CONFIG = Object.assign({ developerToken: '', relayBase: '', storefront: 'cn', relayEnabled: false }, window.AOI_CONFIG || {});
   const CATALOG_ID_FETCH_LIMIT = 300;
   const APPLE_API_ORIGIN = 'https://api.music.apple.com';
@@ -803,6 +803,72 @@
       return true;
     });
   };
+
+  // User-requested Play Next / Play Later use MusicKit JS's native queue
+  // insertion APIs. Multiple Play Next descriptors are applied in reverse so
+  // their visible order remains the same directly after the current item.
+  const enqueueItems = (rawURLs, placement = 'later', rawIDs = [], requestID = '') => op(async () => mutate(async () => {
+    const urls = (Array.isArray(rawURLs) ? rawURLs : [])
+      .map(value => String(value || '').trim())
+      .filter(value => /^https?:\/\//i.test(value));
+    const ids = Array.isArray(rawIDs) ? rawIDs.map(value => String(value || '').trim()).filter(Boolean) : [];
+    let ordered = [];
+    let inserted = 0;
+    try {
+      if (!state.music || !state.ready) throw new Error('enqueueItems: MusicKit is not ready');
+      if (!urls.length || !ids.length) throw new Error('enqueueItems: content URLs or track IDs are empty');
+      if (placement !== 'next' && placement !== 'later') throw new Error('enqueueItems: invalid placement');
+
+      const methodName = placement === 'next' ? 'playNext' : 'playLater';
+      const method = state.music[methodName];
+      if (typeof method !== 'function') throw new Error(`MusicKit instance.${methodName} is unavailable`);
+      // Play Next inserts directly after the current entry; reverse one-by-one
+      // insertion preserves the requested order. Play Later appends in order.
+      ordered = placement === 'next' ? urls.slice().reverse() : urls;
+      for (const url of ordered) {
+        await method.call(state.music, { url });
+        inserted += 1;
+      }
+
+      const snapshot = nativeQueueSnapshot();
+      const insertAt = placement === 'next' && snapshot.position !== null
+        ? Math.min(Math.max(snapshot.position + 1, 0), state.appQueueIds.length)
+        : state.appQueueIds.length;
+      state.appQueueIds.splice(insertAt, 0, ...ids);
+      state.queueSignature = queueSignature(state.appQueueIds);
+      log(`queue insertion success placement=${placement} descriptors=${inserted} trackIDs=${ids.length} actualQueueCount=${snapshot.count ?? 'unknown'} position=${snapshot.position ?? 'unknown'} currentItem=${currentItemId() || 'none'} request=${requestID || 'none'}`);
+      send('queueInsertionResult', { success:true, requestID, placement, ids, insertedDescriptors:inserted });
+      sendState('queue-insertion');
+      return { inserted, placement, ids };
+    } catch (error) {
+      // Every failure path returns to Swift, including readiness/validation or
+      // missing-method failures before the first native queue insertion.
+      const canMapPartial = ordered.length > 0 && ordered.length === ids.length;
+      const partialIDs = inserted > 0 && canMapPartial
+        ? (placement === 'next' ? ids.slice(ids.length - inserted) : ids.slice(0, inserted))
+        : [];
+      if (partialIDs.length) {
+        const snapshot = nativeQueueSnapshot();
+        const insertAt = placement === 'next' && snapshot.position !== null
+          ? Math.min(Math.max(snapshot.position + 1, 0), state.appQueueIds.length)
+          : state.appQueueIds.length;
+        state.appQueueIds.splice(insertAt, 0, ...partialIDs);
+        state.queueSignature = queueSignature(state.appQueueIds);
+      }
+      log(`queue insertion failed placement=${placement} insertedDescriptors=${inserted}/${ordered.length} mappedPartialTracks=${partialIDs.length} request=${requestID || 'none'} error=${error?.message || error}`);
+      send('queueInsertionResult', {
+        success:partialIDs.length > 0,
+        partial:partialIDs.length > 0,
+        requestID,
+        placement,
+        ids:partialIDs,
+        insertedDescriptors:inserted,
+        message:String(error?.message || error)
+      });
+      if (partialIDs.length) sendState('queue-insertion-partial');
+      throw error;
+    }
+  }));
 
   const playStation = async stationId => {
     return op(async () => mutate(async () => {
@@ -1687,7 +1753,7 @@
 
   const engineMethods = {
     initMK, authorize, unauthorize, sendAuth, authState, healthCheck, recoverAuth,
-    playQueue, playStation, play, pause, togglePlayback, next, prev, seek, jumpTo,
+    playQueue, enqueueItems, playStation, play, pause, togglePlayback, next, prev, seek, jumpTo,
     setRepeat, setShuffle, setRelayEnabled, foreground, previewHealTick,
     notifyDOMDialog, blockAlert
   };

@@ -408,6 +408,13 @@ final class EngineBridge: NSObject, ObservableObject, WKScriptMessageHandler, WK
         call("playQueue", args: arguments)
     }
     func playStation(_ id: String) { call("playStation", args: [id]) }
+    func enqueueItems(_ urls: [String], ids: [String], placement: String, requestID: String) {
+        guard !urls.isEmpty, !ids.isEmpty, !requestID.isEmpty, placement == "next" || placement == "later" else {
+            appendLog("bridge enqueue rejected urls=\(urls.count) ids=\(ids.count) placement=\(placement) request=\(requestID)")
+            return
+        }
+        call("enqueueItems", args: [urls, placement, ids, requestID])
+    }
     func play() { call("play") }
     func pause() { call("pause") }
     func next() { call("next") }

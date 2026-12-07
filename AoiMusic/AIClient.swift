@@ -5,6 +5,7 @@ import Security
 @MainActor
 final class AIClient: ObservableObject {
     static let shared = AIClient()
+
     enum Provider: String, CaseIterable, Identifiable {
         case deepSeek = "DeepSeek", qwen = "通义千问", zhipu = "智谱", kimi = "Kimi", openAI = "OpenAI", custom = "自定义"
         var id: String { rawValue }
@@ -39,6 +40,7 @@ final class AIClient: ObservableObject {
             }
         }
     }
+
     @Published var provider: Provider = Provider(rawValue: UserDefaults.standard.string(forKey: "aoi.ai.provider") ?? "DeepSeek") ?? .deepSeek {
         didSet { UserDefaults.standard.set(provider.rawValue, forKey: "aoi.ai.provider") }
     }
@@ -50,6 +52,7 @@ final class AIClient: ObservableObject {
     }
     @Published private(set) var isGenerating = false
     private init() {}
+
     func setKey(_ key: String) throws { try AoiKeychain.save(key, account: provider.rawValue) }
     func hasKey() -> Bool { (try? AoiKeychain.read(account: provider.rawValue).isEmpty == false) ?? false }
 
@@ -78,7 +81,9 @@ final class AIClient: ObservableObject {
         let choices = outer?["choices"] as? [[String: Any]]
         guard let message = choices?.first?["message"] as? [String: Any], var content = message["content"] as? String else { throw AIError.invalidResponse }
         content = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if content.hasPrefix("```") { content = content.replacingOccurrences(of: #"^```(?:json)?\s*|\s*```$"#, with: "", options: .regularExpression) }
+        if content.hasPrefix("```") {
+            content = content.replacingOccurrences(of: #"^```(?:json)?\s*|\s*```$"#, with: "", options: .regularExpression)
+        }
         guard let json = try? JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any], let songs = json["songs"] as? [[String: Any]] else { throw AIError.invalidResponse }
         var output: [MusicItem] = []
         for candidate in songs.prefix(8) {

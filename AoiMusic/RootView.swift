@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 enum AppTab: String, CaseIterable, Identifiable {
     case home, search, radio, library, settings
@@ -60,19 +59,6 @@ struct RootView: View {
                 .opacity(1)
                 .accessibilityHidden(true)
 
-            KeyboardRegionFixer()
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-
-            if selection == .search {
-                SearchFieldView(text: $searchQuery)
-                    .padding(.leading, 78)
-                    .padding(.trailing, 14)
-                    .padding(.top, 10)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .zIndex(8)
-            }
-
             if player.showNowPlaying {
                 NowPlayingView { player.showNowPlaying = false }
                     .transition(.asymmetric(insertion: .move(edge: .bottom), removal: .opacity))
@@ -80,7 +66,6 @@ struct RootView: View {
             }
         }
         .tint(Color.primary)
-        .ignoresSafeArea(.keyboard, edges: .bottom)
         .animation(.spring(response: 0.42, dampingFraction: 0.9), value: player.showNowPlaying)
         .sheet(item: $player.selectedItemForDetail) { item in
             NavigationStack {
@@ -116,25 +101,3 @@ struct RootView: View {
         else { player.selectedItemForDetail = item }
     }
 }
-
-struct KeyboardRegionFixer: View {
-    var body: some View {
-        GeometryReader { proxy in
-            Color.clear.preference(key: KeyboardGeometryPreference.self, value: proxy.safeAreaInsets)
-        }
-        .onPreferenceChange(KeyboardGeometryPreference.self) { insets in
-            let signature = "safeArea top=\(Int(insets.top)) bottom=\(Int(insets.bottom))"
-            if KeyboardGeometryLogger.last != signature {
-                KeyboardGeometryLogger.last = signature
-                EngineBridge.shared.appendLog("KeyboardRegionFixer \(signature)")
-            }
-        }
-    }
-}
-
-private struct KeyboardGeometryPreference: PreferenceKey {
-    static var defaultValue = EdgeInsets()
-    static func reduce(value: inout EdgeInsets, nextValue: () -> EdgeInsets) { value = nextValue() }
-}
-
-private enum KeyboardGeometryLogger { static var last = "" }
