@@ -1,0 +1,390 @@
+import SwiftUI
+
+struct LiveListView: View {
+    @EnvironmentObject private var session: SessionStore
+    @EnvironmentObject private var player: LivePlayer
+
+    @State private var followingRooms: [LiveRoom] = []
+    @State private var recommendedRooms: [LiveRoom] = []
+    @State private var searchResults: [LiveRoom] = []
+    @State private var searchText = ""
+    @State private var isSearchMode = false
+    @State private var isLoading = false
+    @State private var isSearching = false
+    @State private var errorMessage: String?
+    @State private var showLogin = false
+    @State private var showPlayer = false
+    @State private var hasLoaded = false
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            background
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    header
+                    if isSearchMode {
+                        searchSection
+                    } else {
+                        followingSection
+                        recommendedSection
+                    }
+                    if let errorMessage {
+                        errorView(errorMessage)
+                    }
+                    Color.clear.frame(height: player.currentRoom == nil ? 24 : 92)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+            }
+            .refreshable { await load() }
+
+            if player.currentRoom != nil {
+                miniPlayer
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 14)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: player.currentRoom?.roomId)
+        .task {
+            if !hasLoaded {
+                hasLoaded = true
+                await load()
+            }
+        }
+        .onChange(of: session.isLoggedIn) { _, _ in
+            Task { await load() }
+        }
+        .sheet(isPresented: $showLogin) {
+            LoginView()
+                .environmentObject(session)
+        }
+        .sheet(isPresented: $showPlayer) {
+            PlayerView()
+                .environmentObject(player)
+                .presentationDetents([.large])
+        }
+    }
+
+    private var background: some View {
+        LinearGradient(
+            colors: [Color.pink.opacity(0.14), Color.blue.opacity(0.12), Color(.systemBackground)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        .ignoresSafeArea()
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Button { showLogin = true } label: {
+                Group {
+                    if let faceURL = session.user?.faceURL {
+                        AsyncImage(url: faceURL) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            Image(systemName: "person.crop.circle.fill")
+                                .resizable()
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Image(systemName: session.isLoggedIn ? "person.crop.circle.fill" : "person.crop.circle")
+                            .resizable()
+                            .foregroundStyle(.secondary)
+                            .padding(6)
+                    }
+                }
+                .frame(width: 42, height: 42)
+                .clipShape(Circle())
+                .overlay { Circle().stroke(.white.opacity(0.55), lineWidth: 1) }
+            }
+            .liveGlass(radius: 999)
+            .accessibilityLabel(session.isLoggedIn ? "账号" : "登录")
+
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("搜索直播间、UP主", text: $searchText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .onSubmit { Task { await runSearch() } }
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                        isSearchMode = false
+                        searchResults = []
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .liveGlass(radius: 999, interactive: false)
+        }
+    }
+
+    // MARK: - Sections
+
+    private var followingSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("关注的直播")
+            if !session.isLoggedIn {
+                Button { showLogin = true } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.crop.circle.badge.plus")
+                            .font(.title3)
+                            .foregroundStyle(.pink)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("登录后显示关注的直播")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text("点左上角圆圈，扫码登录")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(16)
+                }
+                .liveGlass(radius: 22)
+            } else if followingRooms.isEmpty && !isLoading {
+                Text("关注的 UP 现在都没开播")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                roomRows(followingRooms)
+            }
+        }
+    }
+
+    private var recommendedSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                sectionTitle("推荐直播")
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+            if recommendedRooms.isEmpty && !isLoading && errorMessage == nil {
+                Text("暂时没有推荐直播，下拉刷新试试")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                roomRows(recommendedRooms)
+            }
+        }
+    }
+
+    private var searchSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                sectionTitle("搜索结果")
+                if isSearching {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+            if searchResults.isEmpty && !isSearching {
+                Text("没搜到正在直播的房间")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                roomRows(searchResults)
+            }
+        }
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.title3.weight(.bold))
+    }
+
+    private func roomRows(_ rooms: [LiveRoom]) -> some View {
+        LazyVStack(spacing: 12) {
+            ForEach(rooms) { room in
+                Button {
+                    player.play(room: room, in: rooms)
+                    showPlayer = true
+                } label: {
+                    roomRow(room)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func roomRow(_ room: LiveRoom) -> some View {
+        HStack(spacing: 13) {
+            AsyncImage(url: room.faceURL) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable()
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 54, height: 54)
+            .clipShape(Circle())
+            .overlay { Circle().stroke(.white.opacity(0.5), lineWidth: 1) }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(room.uname)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(room.title)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            VStack(alignment: .trailing, spacing: 5) {
+                LiveBadge()
+                if room.online > 0 {
+                    Text(room.onlineText)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 13)
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .liveGlass(radius: 22)
+    }
+
+    private func errorView(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .foregroundStyle(.orange)
+            Button("重新加载") {
+                Task { await load() }
+            }
+            .font(.subheadline.weight(.semibold))
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liveGlass(radius: 22, interactive: false)
+    }
+
+    // MARK: - Mini player
+
+    private var miniPlayer: some View {
+        Group {
+            HStack(spacing: 12) {
+                AsyncImage(url: player.currentRoom?.coverURL ?? player.currentRoom?.faceURL) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(width: 46, height: 46)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(player.currentRoom?.title ?? "直播")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(player.currentRoom?.uname ?? "")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if player.isBuffering {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Button {
+                    player.toggle()
+                } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 42, height: 42)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
+        .onTapGesture { showPlayer = true }
+        .liveGlass(radius: 24)
+        .shadow(color: .black.opacity(0.14), radius: 18, x: 0, y: 8)
+    }
+
+    // MARK: - Loading
+
+    private func load() async {
+        isLoading = true
+        errorMessage = nil
+        BilibiliAPI.shared.cookie = session.cookie
+
+        if session.isLoggedIn, session.user == nil {
+            do {
+                session.setUser(try await BilibiliAPI.shared.currentUser())
+            } catch BiliError.notLoggedIn {
+                session.logout()
+            } catch {
+                // Keep the cookie; a network hiccup should not log her out.
+            }
+        }
+
+        async let recommended = fetchRecommended()
+        async let following = fetchFollowing()
+        let (recommendedResult, followingResult) = await (recommended, following)
+        if let recommendedResult { recommendedRooms = recommendedResult }
+        if let followingResult { followingRooms = followingResult }
+        isLoading = false
+    }
+
+    private func fetchRecommended() async -> [LiveRoom]? {
+        do {
+            return try await BilibiliAPI.shared.recommendedRooms()
+        } catch {
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "推荐直播加载失败"
+            return nil
+        }
+    }
+
+    private func fetchFollowing() async -> [LiveRoom]? {
+        guard session.isLoggedIn else { return [] }
+        do {
+            return try await BilibiliAPI.shared.followingRooms()
+        } catch {
+            // Following failing should not blank the whole page.
+            return nil
+        }
+    }
+
+    private func runSearch() async {
+        let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return }
+        isSearchMode = true
+        isSearching = true
+        errorMessage = nil
+        do {
+            searchResults = try await BilibiliAPI.shared.searchRooms(keyword: keyword)
+        } catch {
+            searchResults = []
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "搜索失败"
+        }
+        isSearching = false
+    }
+}
