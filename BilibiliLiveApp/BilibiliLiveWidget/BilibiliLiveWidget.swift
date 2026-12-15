@@ -103,7 +103,7 @@ struct BilibiliLiveActivityWidget: Widget {
                             .font(.system(.subheadline, design: .monospaced))
                             .foregroundStyle(.white)
                             .lineLimit(1)
-                        Spacer(minLength: 0)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
