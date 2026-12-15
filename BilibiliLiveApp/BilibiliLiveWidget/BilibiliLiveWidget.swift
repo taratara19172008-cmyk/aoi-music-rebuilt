@@ -47,14 +47,12 @@ struct BilibiliLiveActivityWidget: Widget {
     private func lockScreenView(context: ActivityViewContext<LiveActivityAttributes>) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 5) {
-                Image(systemName: "tv.fill")
-                    .font(.system(size: 13, weight: .bold))
-                Text("BiliLive")
-                    .font(.system(size: 17, weight: .heavy, design: .rounded))
-                    .italic()
+                Image("wordmark-white")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(height: 20)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(.white)
             .padding(.horizontal, 11)
             .padding(.vertical, 4)
             .background(.white.opacity(0.22), in: Capsule())
