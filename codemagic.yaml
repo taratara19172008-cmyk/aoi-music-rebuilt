@@ -56,6 +56,11 @@ workflows:
           APP=$(find build/DD/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
           echo "APP=$APP"
           test -n "$APP"
+          if [ -d "$APP/PlugIns" ]; then
+            for appex in "$APP"/PlugIns/*.appex; do
+              codesign -f -s - --timestamp=none "$appex"
+            done
+          fi
           codesign -f -s - --timestamp=none "$APP"
           rm -rf Payload && mkdir Payload
           cp -R "$APP" Payload/
