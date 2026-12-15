@@ -45,12 +45,12 @@ struct BilibiliLiveActivityWidget: Widget {
     }
 
     private func lockScreenView(context: ActivityViewContext<LiveActivityAttributes>) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 5) {
                 Image(uiImage: UIImage(contentsOfFile: Bundle.main.path(forResource: "wordmark-white", ofType: "png") ?? "") ?? UIImage())
                     .resizable()
                     .scaledToFit()
-                    .frame(height: 19)
+                    .frame(height: 20)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 11)
@@ -60,7 +60,7 @@ struct BilibiliLiveActivityWidget: Widget {
             .fixedSize()
 
             HStack(alignment: .top, spacing: 12) {
-                coverView(context: context, width: 92, height: 66)
+                coverView(context: context, width: 84, height: 60)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text("LIVE")
@@ -108,7 +108,7 @@ struct BilibiliLiveActivityWidget: Widget {
                 }
             }
         }
-        .padding(14)
+        .padding(16)
     }
 
     @ViewBuilder
@@ -117,7 +117,7 @@ struct BilibiliLiveActivityWidget: Widget {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
-                .frame(width: 25, height: 25)
+                .frame(width: 24, height: 24)
                 .clipShape(Circle())
         } else {
             ZStack {
@@ -126,7 +126,7 @@ struct BilibiliLiveActivityWidget: Widget {
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.9))
             }
-            .frame(width: 25, height: 25)
+            .frame(width: 24, height: 24)
         }
     }
 
