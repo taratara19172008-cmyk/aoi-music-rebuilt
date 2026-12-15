@@ -44,15 +44,12 @@ struct SplashView: View {
         ZStack {
             Color.white
                 .ignoresSafeArea()
-            Image("wordmark-blue")
+            Image(uiImage: UIImage(contentsOfFile: Bundle.main.path(forResource: "wordmark-blue", ofType: "png") ?? "") ?? UIImage())
                 .resizable()
                 .scaledToFit()
-                .frame(width: 310)
-            .padding(.horizontal, 38)
-            .padding(.vertical, 30)
-            .liveGlass(radius: 36, interactive: false)
-            .scaleEffect(appeared ? 1 : 0.82)
-            .opacity(appeared ? 1 : 0)
+                .frame(width: 330)
+                .scaleEffect(appeared ? 1 : 0.82)
+                .opacity(appeared ? 1 : 0)
         }
         .onAppear {
             withAnimation(.spring(response: 0.65, dampingFraction: 0.72)) {

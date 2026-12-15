@@ -9,6 +9,14 @@ final class BilibiliAPI {
     var cookie: String = ""
 
     private let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
+    var buvid3: String {
+        for part in buvidCookie.split(separator: ";") {
+            let kv = part.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
+            if kv.count == 2, kv[0] == "buvid3" { return String(kv[1]) }
+        }
+        return ""
+    }
+
     private var buvidCookie: String {
         get { UserDefaults.standard.string(forKey: "bili.buvidCookie") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "bili.buvidCookie") }
@@ -339,8 +347,12 @@ final class BilibiliAPI {
             let url = try await wbiSignedURL(base: base, params: params)
             dict = try await getJSON(url)
         } catch {
-            let url = try await wbiSignedURL(base: base, params: params, forceRefresh: true)
-            dict = try await getJSON(url)
+            do {
+                let url = try await wbiSignedURL(base: base, params: params, forceRefresh: true)
+                dict = try await getJSON(url)
+            } catch {
+                dict = try await getJSON("\(base)?id=\(roomId)&type=0")
+            }
         }
         guard let data = dict["data"] as? [String: Any],
               let token = data["token"] as? String, !token.isEmpty else {

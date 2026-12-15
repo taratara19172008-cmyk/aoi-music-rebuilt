@@ -12,6 +12,7 @@ final class DanmakuClient {
 
     var onMessage: ((Event) -> Void)?
     var onWatchedCount: ((Int) -> Void)?
+    var onStatus: ((String) -> Void)?
 
     private var task: URLSessionWebSocketTask?
     private var heartbeatTimer: Timer?
@@ -53,6 +54,7 @@ final class DanmakuClient {
             startHeartbeat(generation: gen)
             receiveLoop(socket: socket, generation: gen)
         } catch {
+            onStatus?("弹幕连接失败：\(error.localizedDescription)")
             scheduleReconnect(generation: gen)
         }
     }
@@ -88,7 +90,8 @@ final class DanmakuClient {
             "protover": 2,
             "platform": "web",
             "type": 2,
-            "key": token
+            "key": token,
+            "buvid": BilibiliAPI.shared.buvid3
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
         task?.send(.data(packet(operation: 7, body: body))) { _ in }
@@ -114,7 +117,8 @@ final class DanmakuClient {
                     self.receiveLoop(socket: socket, generation: gen)
                 case .success:
                     self.receiveLoop(socket: socket, generation: gen)
-                case .failure:
+                case .failure(let error):
+                    self.onStatus?("弹幕断开：\(error.localizedDescription)")
                     self.scheduleReconnect(generation: gen)
                 }
             }
@@ -144,6 +148,8 @@ final class DanmakuClient {
                 } else {
                     handleMessageJSON(body)
                 }
+            case 8: // auth reply
+                onStatus?("弹幕已连接，等待弹幕…")
             case 3: // popularity
                 if body.count >= 4 {
                     let value = Int(UInt32(body[0]) << 24 | UInt32(body[1]) << 16

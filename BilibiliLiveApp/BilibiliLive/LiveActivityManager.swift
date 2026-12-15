@@ -38,6 +38,14 @@ final class LiveActivityManager {
             }
             self.scheduleUpdate()
         }
+        danmaku.onStatus = { [weak self] status in
+            guard let self else { return }
+            if self.messages.count == 1,
+               self.messages[0].text.hasPrefix("弹幕") {
+                self.messages[0] = DanmuLine(text: status, avatarJPEG: nil)
+                self.scheduleUpdate(force: true)
+            }
+        }
         danmaku.onWatchedCount = { [weak self] count in
             guard let self else { return }
             self.onlineText = Self.formatCount(count) + " 人气"
@@ -113,7 +121,7 @@ final class LiveActivityManager {
             guard let url = keyframe ?? room.coverURL,
                   let (data, _) = try? await URLSession.shared.data(from: url),
                   let image = UIImage(data: data),
-                  let jpeg = Self.thumbnailJPEG(from: image, width: 160, maxBytes: 2200) else { return }
+                  let jpeg = Self.thumbnailJPEG(from: image, width: 110, maxBytes: 1900) else { return }
             await MainActor.run {
                 guard let self, self.room?.roomId == room.roomId, self.coverJPEG == nil else { return }
                 self.coverJPEG = jpeg
@@ -134,7 +142,7 @@ final class LiveActivityManager {
             request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
             guard let (data, _) = try? await URLSession.shared.data(for: request),
                   let image = UIImage(data: data),
-                  let jpeg = Self.thumbnailJPEG(from: image, width: 48, maxBytes: 700) else { return }
+                  let jpeg = Self.thumbnailJPEG(from: image, width: 36, maxBytes: 340) else { return }
             await MainActor.run {
                 guard let self else { return }
                 self.avatarCache[url] = jpeg
@@ -158,7 +166,7 @@ final class LiveActivityManager {
         var lines = messages
         var imageBytes = (coverJPEG?.count ?? 0) + lines.reduce(0) { $0 + ($1.avatarJPEG?.count ?? 0) }
         var index = 0
-        while imageBytes > 4200, index < lines.count {
+        while imageBytes > 3300, index < lines.count {
             if let avatar = lines[index].avatarJPEG {
                 imageBytes -= avatar.count
                 lines[index].avatarJPEG = nil
@@ -204,18 +212,22 @@ final class LiveActivityManager {
     }
 
     static func thumbnailJPEG(from image: UIImage, width: CGFloat, maxBytes: Int) -> Data? {
-        let scale = width / max(image.size.width, 1)
-        let size = CGSize(width: width, height: max(1, image.size.height * scale))
-        let renderer = UIGraphicsImageRenderer(size: size)
-        let resized = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
-        }
-        var quality: CGFloat = 0.5
-        while quality >= 0.15 {
-            if let data = resized.jpegData(compressionQuality: quality), data.count <= maxBytes {
-                return data
+        var targetWidth = width
+        while targetWidth >= 24 {
+            let scale = targetWidth / max(image.size.width, 1)
+            let size = CGSize(width: targetWidth, height: max(1, image.size.height * scale))
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let resized = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: size))
             }
-            quality -= 0.1
+            var quality: CGFloat = 0.5
+            while quality >= 0.1 {
+                if let data = resized.jpegData(compressionQuality: quality), data.count <= maxBytes {
+                    return data
+                }
+                quality -= 0.1
+            }
+            targetWidth *= 0.75
         }
         return nil
     }

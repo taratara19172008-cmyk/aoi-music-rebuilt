@@ -222,7 +222,7 @@ final class LivePlayer: NSObject, ObservableObject {
         let ciImage = CIImage(cvPixelBuffer: buffer)
         guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return nil }
         let image = UIImage(cgImage: cgImage)
-        return LiveActivityManager.thumbnailJPEG(from: image, width: 160, maxBytes: 2200)
+        return LiveActivityManager.thumbnailJPEG(from: image, width: 110, maxBytes: 1900)
     }
 
     // MARK: - System integration
