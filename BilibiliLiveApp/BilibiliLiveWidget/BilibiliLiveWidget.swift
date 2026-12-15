@@ -100,7 +100,7 @@ struct BilibiliLiveActivityWidget: Widget {
                     HStack(spacing: 8) {
                         avatarView(line: line)
                         Text(line.text)
-                            .font(.system(.body, design: .monospaced))
+                            .font(.custom("STFangsong", size: 19))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         Spacer(minLength: 0)
