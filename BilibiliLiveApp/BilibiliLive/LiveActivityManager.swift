@@ -61,7 +61,6 @@ final class LiveActivityManager {
         coverJPEG = nil
         danmaku.start(roomId: room.roomId, uid: danmuUID)
         fetchCover(room: room)
-        startFrameTimer()
 
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         Task {
@@ -110,20 +109,21 @@ final class LiveActivityManager {
                 if let frame = self.frameProvider?() {
                     self.coverJPEG = frame
                     self.scheduleUpdate()
+                } else if let room = self.room {
+                    self.fetchCover(room: room, force: true)
                 }
             }
         }
     }
 
-    private func fetchCover(room: LiveRoom) {
+    private func fetchCover(room: LiveRoom, force: Bool = false) {
         Task { [weak self] in
-            let keyframe = await BilibiliAPI.shared.roomKeyframeURL(roomId: room.roomId)
-            guard let url = keyframe ?? room.coverURL,
+            guard let url = room.coverURL,
                   let (data, _) = try? await URLSession.shared.data(from: url),
                   let image = UIImage(data: data),
                   let jpeg = Self.thumbnailJPEG(from: image, width: 110, maxBytes: 1900) else { return }
             await MainActor.run {
-                guard let self, self.room?.roomId == room.roomId, self.coverJPEG == nil else { return }
+                guard let self, self.room?.roomId == room.roomId, force || self.coverJPEG == nil else { return }
                 self.coverJPEG = jpeg
                 self.scheduleUpdate(force: true)
             }

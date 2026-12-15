@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import QuartzCore
 import MediaPlayer
 import CoreImage
 import UIKit
@@ -217,8 +218,10 @@ final class LivePlayer: NSObject, ObservableObject {
 
     /// Real frame from the live stream, for the lock-screen Live Activity.
     private func captureFrameJPEG() -> Data? {
-        guard let item = player?.currentItem, let output = videoOutput,
-              let buffer = output.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: nil)
+        guard let item = player?.currentItem, let output = videoOutput else { return nil }
+        let hostTime = output.itemTime(forHostTime: CACurrentMediaTime())
+        guard let buffer = output.copyPixelBuffer(forItemTime: hostTime, itemTimeForDisplay: nil)
+                ?? output.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: nil)
         else { return nil }
         let ciImage = CIImage(cvPixelBuffer: buffer)
         guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return nil }
