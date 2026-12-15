@@ -45,12 +45,12 @@ struct BilibiliLiveActivityWidget: Widget {
     }
 
     private func lockScreenView(context: ActivityViewContext<LiveActivityAttributes>) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 5) {
-                Image("wordmark-white")
+                Image(uiImage: UIImage(contentsOfFile: Bundle.main.path(forResource: "wordmark-white", ofType: "png") ?? "") ?? UIImage())
                     .resizable()
                     .scaledToFit()
-                    .frame(height: 20)
+                    .frame(height: 25)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 11)
@@ -60,7 +60,7 @@ struct BilibiliLiveActivityWidget: Widget {
             .fixedSize()
 
             HStack(alignment: .top, spacing: 12) {
-                coverView(context: context, width: 84, height: 60)
+                coverView(context: context, width: 108, height: 78)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text("LIVE")
@@ -81,7 +81,7 @@ struct BilibiliLiveActivityWidget: Widget {
                             .foregroundStyle(.white.opacity(0.9))
                     }
                     Text(context.state.title)
-                        .font(.title3.weight(.bold))
+                        .font(.title2.weight(.bold))
                         .foregroundStyle(.white)
                         .lineLimit(2)
                     Text(context.state.uname)
@@ -95,12 +95,12 @@ struct BilibiliLiveActivityWidget: Widget {
                 .fill(.white.opacity(0.35))
                 .frame(height: 1)
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(context.state.messages.suffix(4).enumerated()), id: \.offset) { _, line in
                     HStack(spacing: 8) {
                         avatarView(line: line)
                         Text(line.text)
-                            .font(.system(.subheadline, design: .monospaced))
+                            .font(.system(.body, design: .monospaced))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         Spacer(minLength: 0)
@@ -108,7 +108,7 @@ struct BilibiliLiveActivityWidget: Widget {
                 }
             }
         }
-        .padding(16)
+        .padding(18)
     }
 
     @ViewBuilder
@@ -117,7 +117,7 @@ struct BilibiliLiveActivityWidget: Widget {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
-                .frame(width: 24, height: 24)
+                .frame(width: 29, height: 29)
                 .clipShape(Circle())
         } else {
             ZStack {
@@ -126,7 +126,7 @@ struct BilibiliLiveActivityWidget: Widget {
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.9))
             }
-            .frame(width: 24, height: 24)
+            .frame(width: 29, height: 29)
         }
     }
 
