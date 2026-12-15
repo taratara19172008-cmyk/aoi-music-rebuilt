@@ -1,6 +1,13 @@
 import SwiftUI
 import WidgetKit
 import ActivityKit
+import CoreText
+
+/// Bundled Chinese typewriter (monospace) font for danmaku.
+private let danmakuFontRegistered: Bool = {
+    guard let url = Bundle.main.url(forResource: "LXGWWenKaiMono-Regular", withExtension: "ttf") else { return false }
+    return CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+}()
 
 private let bilibiliBlue = Color(red: 0.133, green: 0.678, blue: 0.894)
 
@@ -8,6 +15,7 @@ struct BilibiliLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: LiveActivityAttributes.self) { context in
             lockScreenView(context: context)
+                .onAppear { _ = danmakuFontRegistered }
                 .activityBackgroundTint(bilibiliBlue.opacity(0.85))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -24,7 +32,7 @@ struct BilibiliLiveActivityWidget: Widget {
                     VStack(alignment: .leading, spacing: 3) {
                         ForEach(Array(context.state.messages.suffix(3).enumerated()), id: \.offset) { _, line in
                             Text(line.text)
-                                .font(.system(.caption, design: .monospaced))
+                                .font(.custom("LXGWWenKaiMono-Regular", size: 13))
                                 .lineLimit(1)
                         }
                     }
@@ -53,15 +61,9 @@ struct BilibiliLiveActivityWidget: Widget {
                     .frame(height: 20)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 4)
-            .background(.white.opacity(0.22), in: Capsule())
-            .overlay { Capsule().strokeBorder(.white.opacity(0.55), lineWidth: 0.8) }
             .fixedSize()
 
-            HStack(alignment: .top, spacing: 12) {
-                coverView(context: context, width: 84, height: 60)
-                VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text("LIVE")
                             .font(.caption2.weight(.bold))
@@ -88,7 +90,6 @@ struct BilibiliLiveActivityWidget: Widget {
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
-                }
             }
 
             Rectangle()
@@ -100,7 +101,7 @@ struct BilibiliLiveActivityWidget: Widget {
                     HStack(spacing: 8) {
                         avatarView(line: line)
                         Text(line.text)
-                            .font(.system(.subheadline, design: .monospaced))
+                            .font(.custom("LXGWWenKaiMono-Regular", size: 16))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
