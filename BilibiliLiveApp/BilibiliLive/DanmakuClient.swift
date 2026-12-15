@@ -76,7 +76,7 @@ final class DanmakuClient {
         let total = UInt32(16 + body.count)
         data.append(contentsOf: withUnsafeBytes(of: total.bigEndian) { Array($0) })
         data.append(contentsOf: withUnsafeBytes(of: UInt16(16).bigEndian) { Array($0) })
-        data.append(contentsOf: withUnsafeBytes(of: UInt16(2).bigEndian) { Array($0) }) // protover: zlib
+        data.append(contentsOf: withUnsafeBytes(of: UInt16(1).bigEndian) { Array($0) }) // protover
         data.append(contentsOf: withUnsafeBytes(of: operation.bigEndian) { Array($0) })
         data.append(contentsOf: withUnsafeBytes(of: UInt32(1).bigEndian) { Array($0) })
         data.append(body)
@@ -87,7 +87,7 @@ final class DanmakuClient {
         let payload: [String: Any] = [
             "uid": uid,
             "roomid": roomId,
-            "protover": 2,
+            "protover": 0,
             "platform": "web",
             "type": 2,
             "key": token,
