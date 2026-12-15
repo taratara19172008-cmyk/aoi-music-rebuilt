@@ -2,29 +2,39 @@ import Foundation
 import ActivityKit
 import UIKit
 
-/// Lock-screen Live Activity showing the latest danmaku on a Bilibili-blue
-/// liquid glass card. Updates are throttled to a few seconds apart.
+/// Lock-screen Live Activity: Bilibili-blue liquid glass card, large layout,
+/// latest danmaku with sender avatars, and a real frame grabbed from the
+/// live stream refreshed every few seconds (Live Activities cannot play
+/// video, so the frame updates as a still image).
 @MainActor
 final class LiveActivityManager {
     static let shared = LiveActivityManager()
 
+    /// Set by LivePlayer; returns a small JPEG of the current stream frame.
+    var frameProvider: (() -> Data?)?
+
     private var activity: Activity<LiveActivityAttributes>?
     private var room: LiveRoom?
-    private var messages: [String] = []
+    private var messages: [DanmuLine] = []
     private var onlineText = ""
     private var isPlaying = true
     private var coverJPEG: Data?
     private var lastUpdate = Date.distantPast
     private var pendingUpdate: Task<Void, Never>?
+    private var frameTimer: Timer?
+    private var avatarCache: [URL: Data] = [:]
     private let danmaku = DanmakuClient()
     var danmuUID = 0
 
     private init() {
-        danmaku.onMessage = { [weak self] line in
+        danmaku.onMessage = { [weak self] event in
             guard let self else { return }
-            self.messages.append(line)
-            if self.messages.count > 3 {
-                self.messages.removeFirst(self.messages.count - 3)
+            self.messages.append(DanmuLine(text: event.text, avatarJPEG: nil))
+            if self.messages.count > 4 {
+                self.messages.removeFirst(self.messages.count - 4)
+            }
+            if let faceURL = event.faceURL {
+                self.fetchAvatar(url: faceURL, forText: event.text)
             }
             self.scheduleUpdate()
         }
@@ -37,12 +47,13 @@ final class LiveActivityManager {
 
     func start(room: LiveRoom) {
         self.room = room
-        messages = ["弹幕连接中…"]
+        messages = [DanmuLine(text: "弹幕连接中…", avatarJPEG: nil)]
         onlineText = room.online > 0 ? room.onlineText + " 人气" : ""
         isPlaying = true
         coverJPEG = nil
         danmaku.start(roomId: room.roomId, uid: danmuUID)
         fetchCover(room: room)
+        startFrameTimer()
 
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         Task {
@@ -51,11 +62,10 @@ final class LiveActivityManager {
                 activity = nil
             }
             let attributes = LiveActivityAttributes(roomId: room.roomId)
-            let state = currentState()
             do {
                 activity = try Activity.request(
                     attributes: attributes,
-                    content: ActivityContent(state: state, staleDate: nil),
+                    content: ActivityContent(state: currentState(), staleDate: nil),
                     pushType: nil
                 )
                 lastUpdate = Date()
@@ -72,6 +82,8 @@ final class LiveActivityManager {
 
     func end() {
         danmaku.stop()
+        frameTimer?.invalidate()
+        frameTimer = nil
         pendingUpdate?.cancel()
         room = nil
         Task {
@@ -80,11 +92,83 @@ final class LiveActivityManager {
         }
     }
 
+    // MARK: - Live frame
+
+    private func startFrameTimer() {
+        frameTimer?.invalidate()
+        frameTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isPlaying else { return }
+                if let frame = self.frameProvider?() {
+                    self.coverJPEG = frame
+                    self.scheduleUpdate()
+                }
+            }
+        }
+    }
+
+    private func fetchCover(room: LiveRoom) {
+        Task { [weak self] in
+            let keyframe = await BilibiliAPI.shared.roomKeyframeURL(roomId: room.roomId)
+            guard let url = keyframe ?? room.coverURL,
+                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let image = UIImage(data: data),
+                  let jpeg = Self.thumbnailJPEG(from: image, width: 160, maxBytes: 2200) else { return }
+            await MainActor.run {
+                guard let self, self.room?.roomId == room.roomId, self.coverJPEG == nil else { return }
+                self.coverJPEG = jpeg
+                self.scheduleUpdate(force: true)
+            }
+        }
+    }
+
+    // MARK: - Avatars
+
+    private func fetchAvatar(url: URL, forText text: String) {
+        if let cached = avatarCache[url] {
+            attachAvatar(cached, forText: text)
+            return
+        }
+        Task { [weak self] in
+            var request = URLRequest(url: url)
+            request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+            guard let (data, _) = try? await URLSession.shared.data(for: request),
+                  let image = UIImage(data: data),
+                  let jpeg = Self.thumbnailJPEG(from: image, width: 48, maxBytes: 700) else { return }
+            await MainActor.run {
+                guard let self else { return }
+                self.avatarCache[url] = jpeg
+                if self.avatarCache.count > 60 { self.avatarCache.removeAll() }
+                self.attachAvatar(jpeg, forText: text)
+            }
+        }
+    }
+
+    private func attachAvatar(_ jpeg: Data, forText text: String) {
+        guard let index = messages.lastIndex(where: { $0.text == text && $0.avatarJPEG == nil }) else { return }
+        messages[index].avatarJPEG = jpeg
+        scheduleUpdate()
+    }
+
+    // MARK: - Updates
+
     private func currentState() -> LiveActivityAttributes.ContentState {
-        LiveActivityAttributes.ContentState(
+        // Keep the whole state within ActivityKit's size budget: drop the
+        // oldest avatars first if images grow too large.
+        var lines = messages
+        var imageBytes = (coverJPEG?.count ?? 0) + lines.reduce(0) { $0 + ($1.avatarJPEG?.count ?? 0) }
+        var index = 0
+        while imageBytes > 4200, index < lines.count {
+            if let avatar = lines[index].avatarJPEG {
+                imageBytes -= avatar.count
+                lines[index].avatarJPEG = nil
+            }
+            index += 1
+        }
+        return LiveActivityAttributes.ContentState(
             title: room?.title ?? "直播",
             uname: room?.uname ?? "",
-            messages: messages,
+            messages: lines,
             onlineText: onlineText,
             isPlaying: isPlaying,
             coverJPEG: coverJPEG
@@ -96,6 +180,7 @@ final class LiveActivityManager {
         let elapsed = Date().timeIntervalSince(lastUpdate)
         if force || elapsed >= 4 {
             pendingUpdate?.cancel()
+            pendingUpdate = nil
             pushUpdate()
             return
         }
@@ -118,32 +203,16 @@ final class LiveActivityManager {
         }
     }
 
-    private func fetchCover(room: LiveRoom) {
-        guard let url = room.coverURL else { return }
-        Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  let image = UIImage(data: data) else { return }
-            let thumbnail = Self.thumbnailJPEG(from: image)
-            await MainActor.run {
-                guard let self, self.room?.roomId == room.roomId else { return }
-                self.coverJPEG = thumbnail
-                self.scheduleUpdate(force: true)
-            }
-        }
-    }
-
-    /// Tiny JPEG that keeps the whole content state within ActivityKit limits.
-    private static func thumbnailJPEG(from image: UIImage) -> Data? {
-        let targetWidth: CGFloat = 96
-        let scale = targetWidth / max(image.size.width, 1)
-        let size = CGSize(width: targetWidth, height: max(1, image.size.height * scale))
+    static func thumbnailJPEG(from image: UIImage, width: CGFloat, maxBytes: Int) -> Data? {
+        let scale = width / max(image.size.width, 1)
+        let size = CGSize(width: width, height: max(1, image.size.height * scale))
         let renderer = UIGraphicsImageRenderer(size: size)
         let resized = renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: size))
         }
-        var quality: CGFloat = 0.45
+        var quality: CGFloat = 0.5
         while quality >= 0.15 {
-            if let data = resized.jpegData(compressionQuality: quality), data.count <= 2800 {
+            if let data = resized.jpegData(compressionQuality: quality), data.count <= maxBytes {
                 return data
             }
             quality -= 0.1

@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import MediaPlayer
+import CoreImage
 import UIKit
 
 @MainActor
@@ -19,6 +20,8 @@ final class LivePlayer: NSObject, ObservableObject {
     private var retriedFreshURLs = false
     private var loadTask: Task<Void, Never>?
     private var statusObservation: NSKeyValueObservation?
+    private var videoOutput: AVPlayerItemVideoOutput?
+    private let ciContext = CIContext()
     private var rateObservation: NSKeyValueObservation?
     private var elapsedTimer: Timer?
 
@@ -209,6 +212,17 @@ final class LivePlayer: NSObject, ObservableObject {
         isPlaying = true
         LiveActivityManager.shared.setPlaying(true)
         updateNowPlaying()
+    }
+
+    /// Real frame from the live stream, for the lock-screen Live Activity.
+    private func captureFrameJPEG() -> Data? {
+        guard let item = player?.currentItem, let output = videoOutput,
+              let buffer = output.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: nil)
+        else { return nil }
+        let ciImage = CIImage(cvPixelBuffer: buffer)
+        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return nil }
+        let image = UIImage(cgImage: cgImage)
+        return LiveActivityManager.thumbnailJPEG(from: image, width: 160, maxBytes: 2200)
     }
 
     // MARK: - System integration

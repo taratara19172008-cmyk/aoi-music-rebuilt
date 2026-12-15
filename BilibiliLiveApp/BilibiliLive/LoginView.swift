@@ -13,12 +13,7 @@ struct LoginView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                LinearGradient(
-                    colors: [Color.pink.opacity(0.16), Color.blue.opacity(0.14), Color(.systemBackground)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .ignoresSafeArea()
+                PinkGlassBackground()
 
                 if session.isLoggedIn {
                     accountView
@@ -62,9 +57,10 @@ struct LoginView: View {
             VStack(spacing: 8) {
                 Text("用 Bilibili App 扫码登录")
                     .font(.title3.weight(.semibold))
+                    .foregroundStyle(deepRose)
                 Text(statusText)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(deepRose.opacity(0.85))
                     .multilineTextAlignment(.center)
             }
 
@@ -75,15 +71,16 @@ struct LoginView: View {
                 } label: {
                     Text("刷新二维码")
                         .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
                         .padding(.horizontal, 22)
                         .padding(.vertical, 11)
                 }
-                .liveGlass(radius: 999)
+                .blueGlass(radius: 999)
             }
             Spacer()
             Text("登录后才能看到你关注的 UP 正在直播")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(deepRose.opacity(0.85))
                 .padding(.bottom, 24)
         }
         .padding(.horizontal, 24)
@@ -97,7 +94,7 @@ struct LoginView: View {
             } placeholder: {
                 Image(systemName: "person.crop.circle.fill")
                     .resizable()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white)
             }
             .frame(width: 104, height: 104)
             .clipShape(Circle())
@@ -106,6 +103,7 @@ struct LoginView: View {
 
             Text(session.user?.uname ?? "已登录")
                 .font(.title2.weight(.bold))
+                .foregroundStyle(deepRose)
 
             Button(role: .destructive) {
                 session.logout()
@@ -113,10 +111,11 @@ struct LoginView: View {
             } label: {
                 Text("退出登录")
                     .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 26)
                     .padding(.vertical, 12)
             }
-            .liveGlass(radius: 999)
+            .blueGlass(radius: 999)
             Spacer()
         }
         .padding(.horizontal, 24)

@@ -67,12 +67,7 @@ struct LiveListView: View {
     }
 
     private var background: some View {
-        LinearGradient(
-            colors: [Color.pink.opacity(0.14), Color.blue.opacity(0.12), Color(.systemBackground)],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-        .ignoresSafeArea()
+        PinkGlassBackground()
     }
 
     // MARK: - Header
@@ -87,12 +82,12 @@ struct LiveListView: View {
                         } placeholder: {
                             Image(systemName: "person.crop.circle.fill")
                                 .resizable()
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.white)
                         }
                     } else {
                         Image(systemName: session.isLoggedIn ? "person.crop.circle.fill" : "person.crop.circle")
                             .resizable()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.white)
                             .padding(6)
                     }
                 }
@@ -100,13 +95,16 @@ struct LiveListView: View {
                 .clipShape(Circle())
                 .overlay { Circle().stroke(.white.opacity(0.55), lineWidth: 1) }
             }
-            .liveGlass(radius: 999)
+            .blueGlass(radius: 999)
             .accessibilityLabel(session.isLoggedIn ? "账号" : "登录")
 
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("搜索直播间、UP主", text: $searchText)
+                    .foregroundStyle(.white)
+                TextField("搜索直播间、UP主", text: $searchText,
+                          prompt: Text("搜索直播间、UP主").foregroundStyle(.white.opacity(0.75)))
+                    .foregroundStyle(.white)
+                    .tint(.white)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
@@ -118,13 +116,13 @@ struct LiveListView: View {
                         searchResults = []
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.white.opacity(0.85))
                     }
                 }
             }
             .padding(.horizontal, 14)
             .frame(height: 44)
-            .liveGlass(radius: 999, interactive: false)
+            .blueGlass(radius: 999)
         }
     }
 
@@ -138,27 +136,27 @@ struct LiveListView: View {
                     HStack(spacing: 12) {
                         Image(systemName: "person.crop.circle.badge.plus")
                             .font(.title3)
-                            .foregroundStyle(.pink)
+                            .foregroundStyle(.white)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("登录后显示关注的直播")
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(.white)
                             Text("点左上角圆圈，扫码登录")
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.white.opacity(0.8))
                         }
                         Spacer()
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.white.opacity(0.7))
                     }
                     .padding(16)
                 }
-                .liveGlass(radius: 22)
+                .blueGlass(radius: 22)
             } else if followingRooms.isEmpty && !isLoading {
                 Text("关注的 UP 现在都没开播")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(deepRose.opacity(0.85))
                     .padding(.vertical, 6)
             } else {
                 roomRows(followingRooms)
@@ -173,12 +171,13 @@ struct LiveListView: View {
                 if isLoading {
                     ProgressView()
                         .controlSize(.small)
+                        .tint(deepRose)
                 }
             }
             if recommendedRooms.isEmpty && !isLoading && errorMessage == nil {
                 Text("暂时没有推荐直播，下拉刷新试试")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(deepRose.opacity(0.85))
                     .padding(.vertical, 6)
             } else {
                 roomRows(recommendedRooms)
@@ -193,12 +192,13 @@ struct LiveListView: View {
                 if isSearching {
                     ProgressView()
                         .controlSize(.small)
+                        .tint(deepRose)
                 }
             }
             if searchResults.isEmpty && !isSearching {
                 Text("没搜到正在直播的房间")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(deepRose.opacity(0.85))
                     .padding(.vertical, 6)
             } else {
                 roomRows(searchResults)
@@ -209,6 +209,7 @@ struct LiveListView: View {
     private func sectionTitle(_ text: String) -> some View {
         Text(text)
             .font(.title3.weight(.bold))
+            .foregroundStyle(deepRose)
     }
 
     private func roomRows(_ rooms: [LiveRoom]) -> some View {
@@ -232,7 +233,7 @@ struct LiveListView: View {
             } placeholder: {
                 Image(systemName: "person.crop.circle.fill")
                     .resizable()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white)
             }
             .frame(width: 54, height: 54)
             .clipShape(Circle())
@@ -241,11 +242,11 @@ struct LiveListView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(room.uname)
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(.white)
                     .lineLimit(1)
                 Text(room.title)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.82))
                     .lineLimit(1)
             }
 
@@ -256,29 +257,30 @@ struct LiveListView: View {
                 if room.online > 0 {
                     Text(room.onlineText)
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.white.opacity(0.8))
                 }
             }
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 13)
         .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .liveGlass(radius: 22)
+        .blueGlass(radius: 22)
     }
 
     private func errorView(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(message, systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline)
-                .foregroundStyle(.orange)
+                .foregroundStyle(.white)
             Button("重新加载") {
                 Task { await load() }
             }
             .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .liveGlass(radius: 22, interactive: false)
+        .blueGlass(radius: 22)
     }
 
     // MARK: - Mini player
@@ -290,7 +292,7 @@ struct LiveListView: View {
                     image.resizable().scaledToFill()
                 } placeholder: {
                     Image(systemName: "dot.radiowaves.left.and.right")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.white)
                 }
                 .frame(width: 46, height: 46)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -298,24 +300,25 @@ struct LiveListView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(player.currentRoom?.title ?? "直播")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.white)
                         .lineLimit(1)
                     Text(player.currentRoom?.uname ?? "")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.white.opacity(0.82))
                         .lineLimit(1)
                 }
                 Spacer()
                 if player.isBuffering {
                     ProgressView()
                         .controlSize(.small)
+                        .tint(deepRose)
                 }
                 Button {
                     player.toggle()
                 } label: {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.title3.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.white)
                         .frame(width: 42, height: 42)
                 }
                 .buttonStyle(.plain)
@@ -325,7 +328,7 @@ struct LiveListView: View {
             .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
         .onTapGesture { showPlayer = true }
-        .liveGlass(radius: 24)
+        .blueGlass(radius: 24)
         .shadow(color: .black.opacity(0.14), radius: 18, x: 0, y: 8)
     }
 

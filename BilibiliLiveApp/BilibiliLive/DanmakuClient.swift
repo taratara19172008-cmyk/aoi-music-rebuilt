@@ -5,7 +5,12 @@ import Compression
 /// gifts, super chats and guard purchases.
 @MainActor
 final class DanmakuClient {
-    var onMessage: ((String) -> Void)?
+    struct Event {
+        let text: String
+        let faceURL: URL?
+    }
+
+    var onMessage: ((Event) -> Void)?
     var onWatchedCount: ((Int) -> Void)?
 
     private var task: URLSessionWebSocketTask?
@@ -191,7 +196,14 @@ final class DanmakuClient {
                   let text = info[1] as? String,
                   let user = info[2] as? [Any], user.count > 1,
                   let uname = user[1] as? String else { return }
-            onMessage?("\(uname)：\(text)")
+            var face: String?
+            if let meta = info[0] as? [Any], meta.count > 15,
+               let extra = meta[15] as? [String: Any],
+               let extraUser = extra["user"] as? [String: Any],
+               let base = extraUser["base"] as? [String: Any] {
+                face = base["face"] as? String
+            }
+            onMessage?(Event(text: "\(uname)：\(text)", faceURL: face.flatMap { URL(string: $0) }))
             return
         }
 
@@ -203,21 +215,27 @@ final class DanmakuClient {
             let num = (data["num"] as? NSNumber)?.intValue ?? 1
             let action = data["action"] as? String ?? "送出"
             if !uname.isEmpty {
-                onMessage?("🎁 \(uname) \(action) \(gift) ×\(num)")
+                let face = data["face"] as? String
+                onMessage?(Event(text: "🎁 \(uname) \(action) \(gift) ×\(num)",
+                                 faceURL: face.flatMap { URL(string: $0) }))
             }
         case "SUPER_CHAT_MESSAGE":
             let userInfo = data["user_info"] as? [String: Any]
             let uname = userInfo?["uname"] as? String ?? ""
             let message = data["message"] as? String ?? ""
             if !message.isEmpty {
-                onMessage?("💬 \(uname)：\(message)")
+                let face = userInfo?["face"] as? String
+                onMessage?(Event(text: "💬 \(uname)：\(message)",
+                                 faceURL: face.flatMap { URL(string: $0) }))
             }
         case "GUARD_BUY":
             let uname = data["username"] as? String ?? ""
             let gift = data["gift_name"] as? String ?? "大航海"
             let num = (data["num"] as? NSNumber)?.intValue ?? 1
             if !uname.isEmpty {
-                onMessage?("⚓ \(uname) 开通了 \(gift) ×\(num)")
+                let face = data["face"] as? String
+                onMessage?(Event(text: "⚓ \(uname) 开通了 \(gift) ×\(num)",
+                                 faceURL: face.flatMap { URL(string: $0) }))
             }
         case "WATCHED_CHANGE":
             if let num = (data["num"] as? NSNumber)?.intValue, num > 0 {

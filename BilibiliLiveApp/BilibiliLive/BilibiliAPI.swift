@@ -358,6 +358,19 @@ final class BilibiliAPI {
         return DanmuInfo(token: token, url: url)
     }
 
+    /// Latest live keyframe (near-real-time frame) for the room.
+    func roomKeyframeURL(roomId: Int) async -> URL? {
+        guard let url = URL(string: "https://api.live.bilibili.com/room/v1/Room/get_info?room_id=\(roomId)"),
+              let dict = try? await getJSON(url),
+              let data = dict["data"] as? [String: Any] else { return nil }
+        for key in ["keyframe", "user_cover", "background"] {
+            if let value = data[key] as? String, !value.isEmpty, let url = URL(string: value) {
+                return url
+            }
+        }
+        return nil
+    }
+
     // MARK: - User / QR login
 
     func currentUser() async throws -> BiliUser {
