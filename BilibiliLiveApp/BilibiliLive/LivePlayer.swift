@@ -93,6 +93,7 @@ final class LivePlayer: NSObject, ObservableObject {
         loadTask?.cancel()
         currentRoom = room
         LiveActivityManager.shared.start(room: room)
+        Task { await BilibiliAPI.shared.reportRoomEntry(roomId: room.roomId) }
         errorMessage = nil
         isBuffering = true
         elapsedSeconds = 0

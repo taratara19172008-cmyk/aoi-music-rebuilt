@@ -370,6 +370,23 @@ final class BilibiliAPI {
         return DanmuInfo(token: token, url: url)
     }
 
+    /// Report entering the room so the live shows up in the account's
+    /// Bilibili watch history. Needs login (bili_jct csrf).
+    func reportRoomEntry(roomId: Int) async {
+        var csrf = ""
+        for part in cookie.split(separator: ";") {
+            let kv = part.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
+            if kv.count == 2, kv[0] == "bili_jct" { csrf = String(kv[1]) }
+        }
+        guard !csrf.isEmpty,
+              let url = URL(string: "https://api.live.bilibili.com/xlive/web-room/v1/index/roomEntryAction") else { return }
+        var request = makeRequest(url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = "room_id=\(roomId)&csrf=\(csrf)&visit_id=".data(using: .utf8)
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
     /// Latest live keyframe (near-real-time frame) for the room.
     func roomKeyframeURL(roomId: Int) async -> URL? {
         guard let dict = try? await getJSON("https://api.live.bilibili.com/room/v1/Room/get_info?room_id=\(roomId)"),
