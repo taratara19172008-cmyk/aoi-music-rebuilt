@@ -45,6 +45,11 @@ final class LivePlayer: NSObject, ObservableObject {
             Task { @MainActor in
                 guard let self, self.isPlaying else { return }
                 self.elapsedSeconds += 1
+                // Watch heartbeat every 60s so listening time counts
+                // toward Bilibili watch duration / history.
+                if self.elapsedSeconds % 60 == 0, let room = self.currentRoom {
+                    Task { await BilibiliAPI.shared.reportRoomEntry(roomId: room.roomId) }
+                }
             }
         }
     }

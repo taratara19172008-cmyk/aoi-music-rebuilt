@@ -93,17 +93,7 @@ struct BlueGlassModifier: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             content
-                .background {
-                    shape.fill(
-                        LinearGradient(
-                            colors: [bilibiliBlue.opacity(0.78), bilibiliBlue.opacity(0.55)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                }
-                .glassEffect(.regular.tint(bilibiliBlue.opacity(0.45)).interactive(), in: shape)
-                .overlay { shape.strokeBorder(.white.opacity(0.45), lineWidth: 0.8) }
+                .glassEffect(.regular.tint(bilibiliBlue.opacity(0.72)).interactive(), in: shape)
         } else {
             content
                 .background {

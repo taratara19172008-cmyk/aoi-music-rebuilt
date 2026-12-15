@@ -378,13 +378,27 @@ final class BilibiliAPI {
             let kv = part.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
             if kv.count == 2, kv[0] == "bili_jct" { csrf = String(kv[1]) }
         }
-        guard !csrf.isEmpty,
-              let url = URL(string: "https://api.live.bilibili.com/xlive/web-room/v1/index/roomEntryAction") else { return }
-        var request = makeRequest(url)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = "room_id=\(roomId)&csrf=\(csrf)&visit_id=".data(using: .utf8)
-        _ = try? await URLSession.shared.data(for: request)
+        guard !csrf.isEmpty else { return }
+        let visitId = UUID().uuidString.lowercased()
+        // 1) Room entry action.
+        if let url = URL(string: "https://api.live.bilibili.com/xlive/web-room/v1/index/roomEntryAction") {
+            var request = makeRequest(url)
+            request.httpMethod = "POST"
+            request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            request.httpBody = "room_id=\(roomId)&platform=pc&csrf=\(csrf)&visit_id=\(visitId)".data(using: .utf8)
+            _ = try? await URLSession.shared.data(for: request)
+        }
+        // 2) Watch heartbeat (what actually writes the history record).
+        if let url = URL(string: "https://live-trace.bilibili.com/xlive/data-interface/v1/heartbeat/webHeartBeat") {
+            let ts = Int(Date().timeIntervalSince1970 * 1000)
+            let hb = "[60,\(roomId),1,\(ts)]"
+            let encoded = hb.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? hb
+            var request = makeRequest(url)
+            request.httpMethod = "POST"
+            request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            request.httpBody = "hb=\(encoded)&pf=web&csrf=\(csrf)&visit_id=\(visitId)".data(using: .utf8)
+            _ = try? await URLSession.shared.data(for: request)
+        }
     }
 
     /// Latest live keyframe (near-real-time frame) for the room.
