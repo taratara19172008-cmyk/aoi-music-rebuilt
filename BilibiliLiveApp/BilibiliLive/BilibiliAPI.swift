@@ -323,6 +323,41 @@ final class BilibiliAPI {
         return candidates
     }
 
+    // MARK: - Danmaku
+
+    struct DanmuInfo {
+        let token: String
+        let url: URL
+    }
+
+    func danmuInfo(roomId: Int) async throws -> DanmuInfo {
+        await ensureBuvid()
+        let base = "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo"
+        let params = ["id": String(roomId), "type": "0"]
+        var dict: [String: Any]
+        do {
+            let url = try await wbiSignedURL(base: base, params: params)
+            dict = try await getJSON(url)
+        } catch {
+            let url = try await wbiSignedURL(base: base, params: params, forceRefresh: true)
+            dict = try await getJSON(url)
+        }
+        guard let data = dict["data"] as? [String: Any],
+              let token = data["token"] as? String, !token.isEmpty else {
+            throw BiliError.message("弹幕连接信息获取失败")
+        }
+        var host = "broadcastlv.chat.bilibili.com"
+        var port = 443
+        if let hosts = data["host_list"] as? [[String: Any]], let first = hosts.first {
+            if let h = first["host"] as? String, !h.isEmpty { host = h }
+            if let p = (first["wss_port"] as? NSNumber)?.intValue, p > 0 { port = p }
+        }
+        guard let url = URL(string: "wss://\(host):\(port)/sub") else {
+            throw BiliError.message("弹幕服务器地址无效")
+        }
+        return DanmuInfo(token: token, url: url)
+    }
+
     // MARK: - User / QR login
 
     func currentUser() async throws -> BiliUser {

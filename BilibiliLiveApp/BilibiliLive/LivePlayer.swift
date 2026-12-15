@@ -58,6 +58,7 @@ final class LivePlayer: NSObject, ObservableObject {
         if isPlaying {
             player?.pause()
             isPlaying = false
+            LiveActivityManager.shared.setPlaying(false)
             updateNowPlaying()
         } else if player != nil {
             resumeAtLiveEdge()
@@ -88,6 +89,7 @@ final class LivePlayer: NSObject, ObservableObject {
     private func load(room: LiveRoom) {
         loadTask?.cancel()
         currentRoom = room
+        LiveActivityManager.shared.start(room: room)
         errorMessage = nil
         isBuffering = true
         elapsedSeconds = 0
@@ -205,6 +207,7 @@ final class LivePlayer: NSObject, ObservableObject {
         configureAudioSession()
         player.play()
         isPlaying = true
+        LiveActivityManager.shared.setPlaying(true)
         updateNowPlaying()
     }
 

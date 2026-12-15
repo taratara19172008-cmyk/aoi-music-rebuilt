@@ -16,6 +16,9 @@ struct BilibiliLiveApp: App {
                 .onChange(of: session.cookie) { _, newValue in
                     BilibiliAPI.shared.cookie = newValue
                 }
+                .onChange(of: session.user) { _, newValue in
+                    LiveActivityManager.shared.danmuUID = newValue?.mid ?? 0
+                }
         }
     }
 }
