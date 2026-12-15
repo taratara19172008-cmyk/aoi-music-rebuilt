@@ -45,12 +45,12 @@ struct BilibiliLiveActivityWidget: Widget {
     }
 
     private func lockScreenView(context: ActivityViewContext<LiveActivityAttributes>) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 5) {
                 Image(uiImage: UIImage(contentsOfFile: Bundle.main.path(forResource: "wordmark-white", ofType: "png") ?? "") ?? UIImage())
                     .resizable()
                     .scaledToFit()
-                    .frame(height: 25)
+                    .frame(height: 19)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 11)
@@ -60,7 +60,7 @@ struct BilibiliLiveActivityWidget: Widget {
             .fixedSize()
 
             HStack(alignment: .top, spacing: 12) {
-                coverView(context: context, width: 108, height: 78)
+                coverView(context: context, width: 92, height: 66)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text("LIVE")
@@ -81,7 +81,7 @@ struct BilibiliLiveActivityWidget: Widget {
                             .foregroundStyle(.white.opacity(0.9))
                     }
                     Text(context.state.title)
-                        .font(.title2.weight(.bold))
+                        .font(.title3.weight(.bold))
                         .foregroundStyle(.white)
                         .lineLimit(2)
                     Text(context.state.uname)
@@ -100,7 +100,7 @@ struct BilibiliLiveActivityWidget: Widget {
                     HStack(spacing: 8) {
                         avatarView(line: line)
                         Text(line.text)
-                            .font(.custom("STFangsong", size: 19))
+                            .font(.custom("STFangsong", size: 17))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         Spacer(minLength: 0)
@@ -108,7 +108,7 @@ struct BilibiliLiveActivityWidget: Widget {
                 }
             }
         }
-        .padding(18)
+        .padding(14)
     }
 
     @ViewBuilder
@@ -117,7 +117,7 @@ struct BilibiliLiveActivityWidget: Widget {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
-                .frame(width: 29, height: 29)
+                .frame(width: 25, height: 25)
                 .clipShape(Circle())
         } else {
             ZStack {
@@ -126,7 +126,7 @@ struct BilibiliLiveActivityWidget: Widget {
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.9))
             }
-            .frame(width: 29, height: 29)
+            .frame(width: 25, height: 25)
         }
     }
 
