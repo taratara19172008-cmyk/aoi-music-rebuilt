@@ -38,3 +38,28 @@ workflows:
           ls -la AoiMusic-Native.ipa
     artifacts:
       - AoiMusic-Native.ipa
+  build-bilibili-live:
+    name: Build BilibiliLive IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build BilibiliLive app (unsigned)
+        script: |
+          cd BilibiliLiveApp
+          xcodebuild -project BilibiliLive.xcodeproj -scheme BilibiliLive -configuration Release -sdk iphoneos \
+            -derivedDataPath build/DD CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Ad-hoc sign and package IPA
+        script: |
+          cd BilibiliLiveApp
+          APP=$(find build/DD/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "APP=$APP"
+          test -n "$APP"
+          codesign -f -s - --timestamp=none "$APP"
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry BilibiliLive.ipa Payload
+          ls -la BilibiliLive.ipa
+    artifacts:
+      - BilibiliLiveApp/BilibiliLive.ipa
