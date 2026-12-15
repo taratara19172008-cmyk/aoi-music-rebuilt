@@ -41,6 +41,7 @@ struct PlayerView: View {
 
                 Spacer(minLength: 12)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .presentationDragIndicator(.hidden)
         .sheet(isPresented: $showQueue) {
@@ -51,35 +52,40 @@ struct PlayerView: View {
     private var room: LiveRoom? { player.currentRoom }
 
     private var background: some View {
-        ZStack {
-            Color.black
-            AsyncImage(url: room?.coverURL) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                LinearGradient(colors: [.pink.opacity(0.55), .blue.opacity(0.55)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
+        Color.black
+            .overlay {
+                AsyncImage(url: room?.coverURL) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    LinearGradient(colors: [.pink.opacity(0.55), .blue.opacity(0.55)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                }
+                .blur(radius: 55)
+                .scaleEffect(1.25)
             }
-            .blur(radius: 55)
-            .scaleEffect(1.25)
-            Color.black.opacity(0.42)
-        }
-        .ignoresSafeArea()
+            .overlay { Color.black.opacity(0.42) }
+            .clipped()
+            .ignoresSafeArea()
     }
 
     private var cover: some View {
-        AsyncImage(url: room?.coverURL) { image in
-            image.resizable().scaledToFill()
-        } placeholder: {
-            ZStack {
-                LinearGradient(colors: [.pink.opacity(0.7), .blue.opacity(0.7)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                Image(systemName: "dot.radiowaves.left.and.right")
-                    .font(.system(size: 54, weight: .light))
-                    .foregroundStyle(.white.opacity(0.85))
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .overlay {
+                AsyncImage(url: room?.coverURL) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    ZStack {
+                        LinearGradient(colors: [.pink.opacity(0.7), .blue.opacity(0.7)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 54, weight: .light))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                }
             }
-        }
-        .aspectRatio(1, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .shadow(color: .black.opacity(0.45), radius: 26, x: 0, y: 14)
         .overlay {
             if player.isBuffering {
@@ -222,7 +228,9 @@ struct PlayerView: View {
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.65))
             SystemVolumeView()
+                .frame(maxWidth: .infinity)
                 .frame(height: 28)
+                .clipped()
             Image(systemName: "speaker.wave.3.fill")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.65))
@@ -305,6 +313,8 @@ struct PlayerView: View {
 struct SystemVolumeView: UIViewRepresentable {
     func makeUIView(context: Context) -> MPVolumeView {
         let view = MPVolumeView(frame: .zero)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
         view.showsRouteButton = false
         view.tintColor = .white
         return view
