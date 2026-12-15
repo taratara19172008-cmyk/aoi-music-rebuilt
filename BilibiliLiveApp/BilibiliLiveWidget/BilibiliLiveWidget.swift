@@ -24,7 +24,7 @@ struct BilibiliLiveActivityWidget: Widget {
                     VStack(alignment: .leading, spacing: 3) {
                         ForEach(Array(context.state.messages.suffix(3).enumerated()), id: \.offset) { _, line in
                             Text(line.text)
-                                .font(.caption)
+                                .font(.system(.caption, design: .monospaced))
                                 .lineLimit(1)
                         }
                     }
@@ -45,9 +45,24 @@ struct BilibiliLiveActivityWidget: Widget {
     }
 
     private func lockScreenView(context: ActivityViewContext<LiveActivityAttributes>) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 5) {
+                Image(systemName: "tv.fill")
+                    .font(.system(size: 13, weight: .bold))
+                Text("BiliLive")
+                    .font(.system(size: 17, weight: .heavy, design: .rounded))
+                    .italic()
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 4)
+            .background(.white.opacity(0.22), in: Capsule())
+            .overlay { Capsule().strokeBorder(.white.opacity(0.55), lineWidth: 0.8) }
+            .fixedSize()
+
             HStack(alignment: .top, spacing: 12) {
-                coverView(context: context, width: 88, height: 66)
+                coverView(context: context, width: 84, height: 60)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text("LIVE")
@@ -87,7 +102,7 @@ struct BilibiliLiveActivityWidget: Widget {
                     HStack(spacing: 8) {
                         avatarView(line: line)
                         Text(line.text)
-                            .font(.subheadline)
+                            .font(.system(.subheadline, design: .monospaced))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                         Spacer(minLength: 0)
