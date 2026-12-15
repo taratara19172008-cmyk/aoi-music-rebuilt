@@ -44,32 +44,10 @@ struct SplashView: View {
         ZStack {
             Color.white
                 .ignoresSafeArea()
-            VStack(spacing: 14) {
-                Image(systemName: "tv.fill")
-                    .font(.system(size: 54, weight: .bold))
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [bilibiliBlue, bilibiliBlue.opacity(0.65)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                Text("BiliLive")
-                    .font(.system(size: 52, weight: .heavy, design: .rounded))
-                    .italic()
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.45, green: 0.85, blue: 1.0),
-                                bilibiliBlue,
-                                Color(red: 0.05, green: 0.55, blue: 0.85)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .shadow(color: bilibiliBlue.opacity(0.35), radius: 12, x: 0, y: 6)
-            }
+            Image("wordmark-blue")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 310)
             .padding(.horizontal, 38)
             .padding(.vertical, 30)
             .liveGlass(radius: 36, interactive: false)
