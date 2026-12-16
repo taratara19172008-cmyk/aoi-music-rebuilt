@@ -68,3 +68,31 @@ workflows:
           ls -la BilibiliLive.ipa
     artifacts:
       - BilibiliLiveApp/BilibiliLive.ipa
+  build-bililive-gpt:
+    name: Build BiliLive GPT IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Unzip GPT project and generate Xcode project
+        script: |
+          unzip -oq BiliLiveGPT.zip
+          brew install xcodegen
+          cd BiliLive-1.0.0
+          xcodegen generate
+      - name: Build GPT app (unsigned)
+        script: |
+          cd BiliLive-1.0.0
+          xcodebuild -project BiliLive.xcodeproj -scheme BiliLive -configuration Release -sdk iphoneos -derivedDataPath build/DD CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Ad-hoc sign and package IPA
+        script: |
+          cd BiliLive-1.0.0
+          APP=$(find build/DD/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          test -n "$APP"
+          if [ -d "$APP/PlugIns" ]; then for appex in "$APP"/PlugIns/*.appex; do codesign -f -s - --timestamp=none "$appex"; done; fi
+          codesign -f -s - --timestamp=none "$APP"
+          rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
+          zip -qry BiliLive-GPT.ipa Payload && ls -la BiliLive-GPT.ipa
+    artifacts:
+      - BiliLive-1.0.0/BiliLive-GPT.ipa
