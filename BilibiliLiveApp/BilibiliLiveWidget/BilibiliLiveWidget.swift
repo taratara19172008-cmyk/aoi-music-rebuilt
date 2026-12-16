@@ -61,9 +61,15 @@ struct BilibiliLiveActivityWidget: Widget {
                     .frame(height: 20)
                 Spacer(minLength: 0)
             }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 4)
+            .background(.white.opacity(0.22), in: Capsule())
+            .overlay { Capsule().strokeBorder(.white.opacity(0.55), lineWidth: 0.8) }
             .fixedSize()
 
-            VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 12) {
+                coverView(context: context, width: 84, height: 60)
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text("LIVE")
                             .font(.caption2.weight(.bold))
@@ -90,6 +96,7 @@ struct BilibiliLiveActivityWidget: Widget {
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
+                }
             }
 
             Rectangle()
@@ -101,7 +108,7 @@ struct BilibiliLiveActivityWidget: Widget {
                     HStack(spacing: 8) {
                         avatarView(line: line)
                         Text(line.text)
-                            .font(.custom("LXGWWenKaiMono-Regular", size: 16))
+                            .font(.system(.subheadline, design: .monospaced))
                             .foregroundStyle(.white)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
