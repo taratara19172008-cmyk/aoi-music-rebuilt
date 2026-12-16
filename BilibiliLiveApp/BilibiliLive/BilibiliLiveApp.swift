@@ -33,6 +33,7 @@ struct BilibiliLiveApp: App {
             }
             .onAppear {
                 BilibiliAPI.shared.cookie = session.cookie
+                LiveActivityManager.shared.endAll()
                 LiveNotifier.shared.requestPermission()
                 LiveNotifier.shared.scheduleBackgroundCheck()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.9) {

@@ -72,7 +72,7 @@ final class LiveActivityManager {
             do {
                 activity = try Activity.request(
                     attributes: attributes,
-                    content: ActivityContent(state: currentState(), staleDate: Date(timeIntervalSinceNow: 90)),
+                    content: ActivityContent(state: currentState(), staleDate: nil),
                     pushType: nil
                 )
                 lastUpdate = Date()
@@ -217,7 +217,7 @@ final class LiveActivityManager {
         lastUpdate = Date()
         let state = currentState()
         Task {
-            await activity.update(ActivityContent(state: state, staleDate: Date(timeIntervalSinceNow: 90)))
+            await activity.update(ActivityContent(state: state, staleDate: nil))
         }
     }
 
