@@ -53,66 +53,43 @@ struct BilibiliLiveActivityWidget: Widget {
     }
 
     private func lockScreenView(context: ActivityViewContext<LiveActivityAttributes>) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 5) {
-                Image(uiImage: UIImage(contentsOfFile: Bundle.main.path(forResource: "wordmark-white", ofType: "png") ?? "") ?? UIImage())
-                    .resizable()
-                    .scaledToFit()
-                    .frame(height: 20)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(context.state.title)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
                 Spacer(minLength: 0)
+                Image(systemName: context.state.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.9))
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 4)
-            .background(.white.opacity(0.22), in: Capsule())
-            .overlay { Capsule().strokeBorder(.white.opacity(0.55), lineWidth: 0.8) }
-            .fixedSize()
-
-            HStack(alignment: .top, spacing: 12) {
-                coverView(context: context, width: 84, height: 60)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text("LIVE")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.red, in: Capsule())
-                        if !context.state.onlineText.isEmpty {
-                            Text(context.state.onlineText)
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.75))
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: context.state.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.9))
-                    }
-                    Text(context.state.title)
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                    Text(context.state.uname)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.85))
+            HStack(spacing: 6) {
+                Text("LIVE")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.red, in: Capsule())
+                Text(context.state.uname)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+                if !context.state.onlineText.isEmpty {
+                    Text(context.state.onlineText)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.75))
                         .lineLimit(1)
                 }
+                Spacer(minLength: 0)
             }
-
-            Rectangle()
-                .fill(.white.opacity(0.35))
-                .frame(height: 1)
-
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(context.state.messages.suffix(4).enumerated()), id: \.offset) { _, line in
-                    HStack(spacing: 8) {
-                        avatarView(line: line)
-                        Text(line.text)
-                            .font(.system(.subheadline, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(context.state.messages.suffix(3).enumerated()), id: \.offset) { _, line in
+                    Text(line.text)
+                        .font(.custom("LXGWWenKaiMono-Regular", size: 16))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
