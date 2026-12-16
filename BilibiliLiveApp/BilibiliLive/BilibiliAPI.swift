@@ -84,7 +84,7 @@ final class BilibiliAPI {
 
     private func stringValue(_ dict: [String: Any], _ keys: [String]) -> String {
         for key in keys {
-            if let value = dict[key] as? String, !value.isEmpty { return value }
+            if let value = dict[key] as? String, !value.isEmpty { return stripHTML(value) }
         }
         return ""
     }
@@ -107,7 +107,10 @@ final class BilibiliAPI {
         let uname = stringValue(dict, ["uname", "name", "nickname", "anchor_name"])
         let title = stringValue(dict, ["title", "room_title"])
         guard !uname.isEmpty || !title.isEmpty else { return nil }
-        var online = intValue(dict["online"] ?? dict["popularity"] ?? dict["watch_num"])
+        var online = intValue(dict["watch_num"])
+        if online == 0, let watched = dict["watched_show"] as? [String: Any] {
+            online = intValue(watched["num"])
+        }
         if online == 0, let watched = dict["watched_show"] as? [String: Any] {
             online = intValue(watched["num"])
         }

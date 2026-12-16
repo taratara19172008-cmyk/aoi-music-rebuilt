@@ -160,12 +160,8 @@ final class DanmakuClient {
                 }
             case 8: // auth reply
                 onStatus?("弹幕已连接，等待弹幕…")
-            case 3: // popularity
-                if body.count >= 4 {
-                    let value = Int(UInt32(body[0]) << 24 | UInt32(body[1]) << 16
-                                    | UInt32(body[2]) << 8 | UInt32(body[3]))
-                    if value > 0 { onWatchedCount?(value) }
-                }
+            case 3: // popularity (人气) - not viewer count, ignore
+                break
             default:
                 break
             }
