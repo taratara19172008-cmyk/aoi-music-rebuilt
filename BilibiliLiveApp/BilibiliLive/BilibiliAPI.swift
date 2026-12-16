@@ -89,6 +89,13 @@ final class BilibiliAPI {
         return ""
     }
 
+    private func stripHTML(_ text: String) -> String {
+        text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+    }
+
     private func makeRoom(from dict: [String: Any], includeOffline: Bool = false) -> LiveRoom? {
         let roomId = intValue(dict["roomid"] ?? dict["room_id"] ?? dict["roomId"])
         guard roomId > 0 else { return nil }
