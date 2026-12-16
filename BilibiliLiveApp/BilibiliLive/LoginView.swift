@@ -36,8 +36,14 @@ struct LoginView: View {
     }
 
     private var qrView: some View {
-        VStack(spacing: 22) {
-            Spacer()
+        GeometryReader { proxy in
+            // Landscape height is short: shrink the QR so the title,
+            // status and refresh button stay on screen; the ScrollView
+            // is the safety net on very short heights.
+            let qrSide = min(230, max(150, proxy.size.height - 210))
+            ScrollView {
+                VStack(spacing: proxy.size.width > proxy.size.height ? 14 : 22) {
+            Spacer(minLength: 8)
             Group {
                 if let qrImage {
                     Image(uiImage: qrImage)
@@ -49,7 +55,7 @@ struct LoginView: View {
                         .controlSize(.large)
                 }
             }
-            .frame(width: 230, height: 230)
+            .frame(width: qrSide, height: qrSide)
             .padding(18)
             .background(.white, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             .shadow(color: .black.opacity(0.12), radius: 18, x: 0, y: 8)
@@ -77,13 +83,17 @@ struct LoginView: View {
                 }
                 .blueGlass(radius: 999)
             }
-            Spacer()
+            Spacer(minLength: 8)
             Text("登录后才能看到你关注的 UP 正在直播")
                 .font(.footnote)
                 .foregroundStyle(deepRose.opacity(0.85))
                 .padding(.bottom, 24)
+                }
+                .padding(.horizontal, 24)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
         }
-        .padding(.horizontal, 24)
     }
 
     private var accountView: some View {

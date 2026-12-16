@@ -8,8 +8,24 @@ struct PlayerView: View {
     @State private var showQueue = false
 
     var body: some View {
-        ZStack {
-            background
+        GeometryReader { proxy in
+            ZStack {
+                background
+                if proxy.size.width > proxy.size.height {
+                    landscapeLayout(size: proxy.size)
+                } else {
+                    portraitLayout
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .presentationDragIndicator(.hidden)
+        .sheet(isPresented: $showQueue) {
+            queueSheet
+        }
+    }
+
+    private var portraitLayout: some View {
             VStack(spacing: 0) {
                 Capsule()
                     .fill(.white.opacity(0.45))
@@ -42,10 +58,44 @@ struct PlayerView: View {
                 Spacer(minLength: 12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .presentationDragIndicator(.hidden)
-        .sheet(isPresented: $showQueue) {
-            queueSheet
+    }
+
+    /// Landscape, Apple Music style: square cover on the left, the same
+    /// title / progress / controls / volume / bottom buttons stacked on
+    /// the right. Same subviews as portrait, so state and actions match.
+    private func landscapeLayout(size: CGSize) -> some View {
+        let coverSide = min(size.height - 56, size.width * 0.42)
+        return ZStack(alignment: .top) {
+            HStack(alignment: .center, spacing: 34) {
+                cover
+                    .frame(width: coverSide, height: coverSide)
+
+                VStack(spacing: 0) {
+                    titleBlock
+
+                    progressBlock
+                        .padding(.top, 20)
+
+                    controls
+                        .padding(.top, 18)
+
+                    volumeBlock
+                        .padding(.top, 20)
+
+                    bottomRow
+                        .padding(.horizontal, 8)
+                        .padding(.top, 14)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .padding(.horizontal, 34)
+            .padding(.vertical, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Capsule()
+                .fill(.white.opacity(0.45))
+                .frame(width: 38, height: 5)
+                .padding(.top, 8)
         }
     }
 

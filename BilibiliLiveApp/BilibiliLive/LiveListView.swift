@@ -37,11 +37,18 @@ struct LiveListView: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 10)
+                // Landscape: keep the column (search bar, rows) at a
+                // readable width and centred instead of stretching
+                // edge to edge. Portrait is narrower than the cap, so
+                // it is unaffected.
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
             }
             .refreshable { await load() }
 
             if player.currentRoom != nil {
                 miniPlayer
+                    .frame(maxWidth: 760)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 14)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
