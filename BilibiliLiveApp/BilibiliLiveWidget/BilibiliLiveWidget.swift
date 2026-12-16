@@ -14,7 +14,10 @@ private let bilibiliBlue = Color(red: 0.133, green: 0.678, blue: 0.894)
 struct BilibiliLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: LiveActivityAttributes.self) { context in
-            lockScreenView(context: context)
+            Group {
+                if context.isStale { Color.clear.frame(height: 1) }
+                else { lockScreenView(context: context) }
+            }
                 .onAppear { _ = danmakuFontRegistered }
                 .activityBackgroundTint(bilibiliBlue.opacity(0.85))
                 .activitySystemActionForegroundColor(.white)
