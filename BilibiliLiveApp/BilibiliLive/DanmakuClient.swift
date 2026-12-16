@@ -249,8 +249,8 @@ final class DanmakuClient {
                 onMessage?(Event(text: "⚓ \(uname) 开通了 \(gift) ×\(num)",
                                  faceURL: face.flatMap { URL(string: $0) }))
             }
-        case "WATCHED_CHANGE":
-            if let num = (data["num"] as? NSNumber)?.intValue, num > 0 {
+        case "ONLINE_RANK_COUNT":
+            if let num = (data["count"] as? NSNumber)?.intValue, num > 0 {
                 onWatchedCount?(num)
             }
         default:

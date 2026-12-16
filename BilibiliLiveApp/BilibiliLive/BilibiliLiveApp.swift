@@ -1,7 +1,15 @@
 import SwiftUI
+import UIKit
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func applicationWillTerminate(_ application: UIApplication) {
+        LiveActivityManager.shared.endAll()
+    }
+}
 
 @main
 struct BilibiliLiveApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var session = SessionStore()
     @StateObject private var player = LivePlayer()
     @State private var showSplash = true

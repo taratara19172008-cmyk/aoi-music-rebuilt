@@ -107,13 +107,7 @@ final class BilibiliAPI {
         let uname = stringValue(dict, ["uname", "name", "nickname", "anchor_name"])
         let title = stringValue(dict, ["title", "room_title"])
         guard !uname.isEmpty || !title.isEmpty else { return nil }
-        var online = intValue(dict["watch_num"])
-        if online == 0, let watched = dict["watched_show"] as? [String: Any] {
-            online = intValue(watched["num"])
-        }
-        if online == 0, let watched = dict["watched_show"] as? [String: Any] {
-            online = intValue(watched["num"])
-        }
+        let online = intValue(dict["online"])
         return LiveRoom(
             roomId: roomId,
             uid: intValue(dict["uid"] ?? dict["mid"]),
@@ -284,6 +278,18 @@ final class BilibiliAPI {
     }
 
     /// Follow (act 1) or unfollow (act 2) a streamer. Needs login.
+    func followedUIDs(vmid: Int) async -> Set<Int> {
+        var result: Set<Int> = []
+        for page in 1...20 {
+            guard let dict = try? await getJSON("https://api.bilibili.com/x/relation/followings?vmid=\(vmid)&pn=\(page)&ps=50&order=desc"),
+                  let data = dict["data"] as? [String: Any],
+                  let list = data["list"] as? [[String: Any]], !list.isEmpty else { break }
+            for item in list { let mid = intValue(item["mid"]); if mid != 0 { result.insert(mid) } }
+            if list.count < 50 { break }
+        }
+        return result
+    }
+
     func setFollowing(uid: Int, follow: Bool) async -> Bool {
         var csrf = ""
         for part in cookie.split(separator: ";") {

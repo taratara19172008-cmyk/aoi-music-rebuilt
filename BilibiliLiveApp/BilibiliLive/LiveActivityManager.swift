@@ -87,6 +87,16 @@ final class LiveActivityManager {
         scheduleUpdate(force: true)
     }
 
+    func endAll() {
+        danmaku.stop()
+        Task {
+            for act in Activity<LiveActivityAttributes>.activities {
+                await act.end(nil, dismissalPolicy: .immediate)
+            }
+            activity = nil
+        }
+    }
+
     func end() {
         danmaku.stop()
         frameTimer?.invalidate()

@@ -375,19 +375,28 @@ struct LiveListView: View {
         if let recommendedResult { recommendedRooms = recommendedResult }
         if let followingResult {
             followingRooms = followingResult
-            followedUIDs = Set(followingResult.map(\.uid))
+            followedUIDs.formUnion(followingResult.map(\.uid))
+            if let mid = session.user?.mid {
+                followedUIDs.formUnion(await BilibiliAPI.shared.followedUIDs(vmid: mid))
+            }
             LiveNotifier.shared.noteKnownLive(followingResult)
         }
         isLoading = false
     }
 
     private func fetchRecommended() async -> [LiveRoom]? {
-        do {
-            return try await BilibiliAPI.shared.recommendedRooms()
-        } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? "推荐直播加载失败"
-            return nil
+        for attempt in 0..<4 {
+            do {
+                return try await BilibiliAPI.shared.recommendedRooms()
+            } catch {
+                if attempt == 3 {
+                    errorMessage = (error as? LocalizedError)?.errorDescription ?? "推荐直播加载失败"
+                    return nil
+                }
+                try? await Task.sleep(nanoseconds: UInt64(attempt + 1) * 1_500_000_000)
+            }
         }
+        return nil
     }
 
     private func fetchFollowing() async -> [LiveRoom]? {
