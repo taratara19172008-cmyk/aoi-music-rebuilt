@@ -5,6 +5,7 @@ import UserNotifications
 /// Go-live notifications for followed streamers.
 /// iOS decides when background refresh runs, so checks are periodic,
 /// not instant like the official app's server push.
+@MainActor
 final class LiveNotifier {
     static let shared = LiveNotifier()
     static let taskIdentifier = "com.tara.bilibililive.refresh"
