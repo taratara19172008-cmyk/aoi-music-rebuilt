@@ -46,22 +46,8 @@ Change them if your Apple Developer App IDs differ. The App and Widget provision
 
 ## 📖 项目介绍（中文）
 
-> **项目定位：App 版 Apple Music 播放器（GPT 重写版）**（`aoi-music-rebuilt`）。本仓库是 iOS App 版，不是网页版，也不是 BiliLive 的独立仓库。
 
-`aoi-music-rebuilt` 是 AoiMusic 的 App 版重写实现：SwiftUI 原生界面 + 隐藏的 WKWebView + MusicKit JS v3，部署目标 iOS 17.0（App 与 Widget 扩展），JS 引擎版本 109.21（见上方英文技术说明）。用 Xcode 打开 `AoiMusic.xcodeproj`，或把本目录提交到 Codemagic、用根目录 `codemagic.yaml` 的 `ios-development` workflow 构建。私有配置（开发者令牌、relay 地址、engine 更新地址）通过 Codemagic 环境组 `aoimusic` 在构建时注入 `Info.plist`，仓库里不提交任何开发者令牌。
-
-### 三个项目如何分开
-
-| 项目 | 仓库 | 说明 |
-| --- | --- | --- |
-| 网页版 Apple Music 播放器 | [aoi-music](https://github.com/taratara19172008-cmyk/aoi-music) | 网页版，在线使用：<https://taratara19172008-cmyk.github.io/aoi-music/> |
-| App 版 Apple Music 播放器 | [aoi-music-rebuilt](https://github.com/taratara19172008-cmyk/aoi-music-rebuilt)（本仓库） | App 版（GPT 重写版） |
-| App 版旧版存档 | [aoi-music-native](https://github.com/taratara19172008-cmyk/aoi-music-native) | App 版旧版存档，不再作为当前版本 |
-| BiliLive 只听直播 App | [bililive](https://github.com/taratara19172008-cmyk/bililive) | 只听 Bilibili 直播的 iOS App |
-
-### 关于 BilibiliLiveApp 文件夹（不要删 / 不要移）
-
-本仓库根目录的 `codemagic.yaml` 同时包含 AoiMusic 与 BiliLive 两个 workflow，BiliLive 的可构建代码目前仍在本仓库的 `BilibiliLiveApp/` 文件夹里，并通过 Codemagic 在这里构建。BiliLive 已另建独立仓库 [bililive](https://github.com/taratara19172008-cmyk/bililive) 作为项目入口与说明，但在构建迁移完成并验证之前，**不要删除或移动 `BilibiliLiveApp/`**，否则现有 Codemagic 构建会中断。
+`aoi-music-rebuilt` 是 **App 版 Apple Music 播放器（GPT 重写版）**：SwiftUI 原生界面 + 隐藏的 WKWebView + MusicKit JS v3，部署目标 iOS 17.0（App 与 Widget 扩展），JS 引擎版本 109.21（见上方英文技术说明）。用 Xcode 打开 `AoiMusic.xcodeproj`，或把本目录提交到 Codemagic、用根目录 `codemagic.yaml` 的 `ios-development` workflow 构建。私有配置（开发者令牌、relay 地址、engine 更新地址）通过 Codemagic 环境组 `aoimusic` 在构建时注入 `Info.plist`，仓库里不提交任何开发者令牌。
 
 ## ⬇️ 下载链接
 
@@ -69,4 +55,3 @@ Change them if your Apple Developer App IDs differ. The App and Widget provision
 - **下载页（GitHub Releases）：<https://github.com/taratara19172008-cmyk/aoi-music-rebuilt/releases>** —— 在该页下载对应版本的 IPA 安装包。
 - IPA 通过 Codemagic 构建（本仓库根目录 `codemagic.yaml` 的 `ios-development` workflow）；构建产物发布到上面的 Releases 页后即可下载。
 - 源码仓库：<https://github.com/taratara19172008-cmyk/aoi-music-rebuilt>
-- 只想在浏览器里听、不装 App：用网页版 <https://taratara19172008-cmyk.github.io/aoi-music/>（仓库 [aoi-music](https://github.com/taratara19172008-cmyk/aoi-music)）。
