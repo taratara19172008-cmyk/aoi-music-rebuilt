@@ -107,7 +107,7 @@ final class BilibiliAPI {
         let uname = stringValue(dict, ["uname", "name", "nickname", "anchor_name"])
         let title = stringValue(dict, ["title", "room_title"])
         guard !uname.isEmpty || !title.isEmpty else { return nil }
-        let online = intValue(dict["online"])
+        let online = 0
         return LiveRoom(
             roomId: roomId,
             uid: intValue(dict["uid"] ?? dict["mid"]),
@@ -278,6 +278,13 @@ final class BilibiliAPI {
     }
 
     /// Follow (act 1) or unfollow (act 2) a streamer. Needs login.
+    func onlineCount(roomId: Int) async -> Int {
+        guard let dict = try? await getJSON("https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByRoom?room_id=\(roomId)"),
+              let data = dict["data"] as? [String: Any],
+              let info = data["room_info"] as? [String: Any] else { return 0 }
+        return intValue(info["online"])
+    }
+
     func followedUIDs(vmid: Int) async -> Set<Int> {
         var result: Set<Int> = []
         for page in 1...20 {

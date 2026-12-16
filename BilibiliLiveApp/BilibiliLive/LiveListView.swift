@@ -270,7 +270,7 @@ struct LiveListView: View {
                 if room.isLive {
                     LiveBadge()
                     if room.online > 0 {
-                        Text("")
+                        Text(room.online > 0 ? "\(room.onlineText) 人" : "")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.8))
                     }
@@ -382,6 +382,17 @@ struct LiveListView: View {
             LiveNotifier.shared.noteKnownLive(followingResult)
         }
         isLoading = false
+        await refreshOnlineCounts()
+    }
+
+    private func refreshOnlineCounts() async {
+        for room in recommendedRooms + followingRooms {
+            let count = await BilibiliAPI.shared.onlineCount(roomId: room.roomId)
+            if count > 0 {
+                if let i = recommendedRooms.firstIndex(where: { $0.roomId == room.roomId }) { recommendedRooms[i].online = count }
+                if let i = followingRooms.firstIndex(where: { $0.roomId == room.roomId }) { followingRooms[i].online = count }
+            }
+        }
     }
 
     private func fetchRecommended() async -> [LiveRoom]? {

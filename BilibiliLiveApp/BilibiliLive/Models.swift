@@ -7,7 +7,7 @@ struct LiveRoom: Identifiable, Equatable, Hashable {
     let title: String
     let cover: String
     let face: String
-    let online: Int
+    var online: Int
     let areaName: String
     var isLive: Bool = true
 
