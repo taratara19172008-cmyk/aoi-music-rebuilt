@@ -89,10 +89,14 @@ final class BilibiliAPI {
         return ""
     }
 
-    private func makeRoom(from dict: [String: Any]) -> LiveRoom? {
+    private func makeRoom(from dict: [String: Any], includeOffline: Bool = false) -> LiveRoom? {
         let roomId = intValue(dict["roomid"] ?? dict["room_id"] ?? dict["roomId"])
         guard roomId > 0 else { return nil }
-        if let status = dict["live_status"] as? NSNumber, status.intValue != 1 { return nil }
+        var isLive = true
+        if let status = dict["live_status"] as? NSNumber, status.intValue != 1 {
+            if !includeOffline { return nil }
+            isLive = false
+        }
         let uname = stringValue(dict, ["uname", "name", "nickname", "anchor_name"])
         let title = stringValue(dict, ["title", "room_title"])
         guard !uname.isEmpty || !title.isEmpty else { return nil }
@@ -108,13 +112,14 @@ final class BilibiliAPI {
             cover: stringValue(dict, ["cover", "user_cover", "room_cover", "keyframe", "system_cover", "pic"]),
             face: stringValue(dict, ["face", "avatar", "uface", "anchor_face"]),
             online: online,
-            areaName: stringValue(dict, ["area_v2_name", "area_name", "cateName", "parent_area_name", "area"])
+            areaName: stringValue(dict, ["area_v2_name", "area_name", "cateName", "parent_area_name", "area"]),
+            isLive: isLive
         )
     }
 
     /// Walk any JSON tree and collect every dict that looks like a live room,
     /// keeping the most complete copy of each room.
-    func extractRooms(from value: Any) -> [LiveRoom] {
+    func extractRooms(from value: Any, includeOffline: Bool = false) -> [LiveRoom] {
         var found: [Int: LiveRoom] = [:]
         var order: [Int] = []
         func completeness(_ room: LiveRoom) -> Int {
@@ -122,7 +127,7 @@ final class BilibiliAPI {
         }
         func walk(_ node: Any) {
             if let dict = node as? [String: Any] {
-                if let room = makeRoom(from: dict) {
+                if let room = makeRoom(from: dict, includeOffline: includeOffline) {
                     if let existing = found[room.roomId] {
                         if completeness(room) > completeness(existing) {
                             found[room.roomId] = room
@@ -247,17 +252,44 @@ final class BilibiliAPI {
     func searchRooms(keyword: String) async throws -> [LiveRoom] {
         await ensureBuvid()
         let base = "https://api.bilibili.com/x/web-interface/wbi/search/type"
-        let params = ["search_type": "live_room", "keyword": keyword, "page": "1"]
-        do {
-            let url = try await wbiSignedURL(base: base, params: params)
+        func fetch(_ type: String, force: Bool) async throws -> [LiveRoom] {
+            let url = try await wbiSignedURL(
+                base: base,
+                params: ["search_type": type, "keyword": keyword, "page": "1"],
+                forceRefresh: force)
             let dict = try await getJSON(url, referer: "https://search.bilibili.com/")
-            return extractRooms(from: dict["data"] ?? dict)
-        } catch {
-            // Stale WBI keys are a common cause; refresh once and retry.
-            let url = try await wbiSignedURL(base: base, params: params, forceRefresh: true)
-            let dict = try await getJSON(url, referer: "https://search.bilibili.com/")
-            return extractRooms(from: dict["data"] ?? dict)
+            return extractRooms(from: dict["data"] ?? dict, includeOffline: true)
         }
+        var rooms: [LiveRoom] = []
+        do {
+            rooms += try await fetch("live_room", force: false)
+            rooms += (try? await fetch("live_user", force: false)) ?? []
+        } catch {
+            rooms += try await fetch("live_room", force: true)
+            rooms += (try? await fetch("live_user", force: true)) ?? []
+        }
+        var seen = Set<Int>()
+        return rooms.filter { seen.insert($0.roomId).inserted }
+            .sorted { $0.isLive && !$1.isLive }
+    }
+
+    /// Follow (act 1) or unfollow (act 2) a streamer. Needs login.
+    func setFollowing(uid: Int, follow: Bool) async -> Bool {
+        var csrf = ""
+        for part in cookie.split(separator: ";") {
+            let kv = part.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
+            if kv.count == 2, kv[0] == "bili_jct" { csrf = String(kv[1]) }
+        }
+        guard !csrf.isEmpty, uid > 0,
+              let url = URL(string: "https://api.bilibili.com/x/relation/modify") else { return false }
+        var request = makeRequest(url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = "fid=\(uid)&act=\(follow ? 1 : 2)&re_src=11&csrf=\(csrf)".data(using: .utf8)
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let code = dict["code"] as? NSNumber else { return false }
+        return code.intValue == 0
     }
 
     // MARK: - Room info / play URL

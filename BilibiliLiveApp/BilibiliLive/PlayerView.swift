@@ -137,7 +137,7 @@ struct PlayerView: View {
         guard let room else { return "" }
         var parts = [room.uname]
         if !room.areaName.isEmpty { parts.append(room.areaName) }
-        if room.online > 0 { parts.append("\(room.onlineText) 人气") }
+        if room.online > 0 { parts.append("\(room.onlineText) 人") }
         return parts.joined(separator: " · ")
     }
 

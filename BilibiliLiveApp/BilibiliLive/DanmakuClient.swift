@@ -16,6 +16,7 @@ final class DanmakuClient {
 
     private var task: URLSessionWebSocketTask?
     private var heartbeatTimer: Timer?
+    private var lastReceive = Date()
     private var roomId: Int = 0
     private var uid: Int = 0
     private var generation = 0
@@ -99,9 +100,17 @@ final class DanmakuClient {
 
     private func startHeartbeat(generation gen: Int) {
         heartbeatTimer?.invalidate()
-        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, gen == self.generation else { return }
+                // Watchdog: silent socket = dead socket, reconnect so
+                // danmaku keeps rotating instead of freezing.
+                if Date().timeIntervalSince(self.lastReceive) > 50 {
+                    self.lastReceive = Date()
+                    self.task?.cancel(with: .goingAway, reason: nil)
+                    self.scheduleReconnect(generation: gen)
+                    return
+                }
                 self.task?.send(.data(self.packet(operation: 2, body: Data()))) { _ in }
             }
         }
@@ -113,6 +122,7 @@ final class DanmakuClient {
                 guard let self, gen == self.generation else { return }
                 switch result {
                 case .success(.data(let data)):
+                    self.lastReceive = Date()
                     self.handlePackets(data)
                     self.receiveLoop(socket: socket, generation: gen)
                 case .success:

@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 struct LiveListView: View {
     @EnvironmentObject private var session: SessionStore
@@ -15,6 +16,7 @@ struct LiveListView: View {
     @State private var showLogin = false
     @State private var showPlayer = false
     @State private var hasLoaded = false
+    @State private var followedUIDs: Set<Int> = []
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -196,7 +198,7 @@ struct LiveListView: View {
                 }
             }
             if searchResults.isEmpty && !isSearching {
-                Text("没搜到正在直播的房间")
+                Text("没搜到这个频道")
                     .font(.subheadline)
                     .foregroundStyle(deepRose.opacity(0.85))
                     .padding(.vertical, 6)
@@ -216,12 +218,24 @@ struct LiveListView: View {
         LazyVStack(spacing: 12) {
             ForEach(rooms) { room in
                 Button {
-                    player.play(room: room, in: rooms)
+                    guard room.isLive else { return }
+                    player.play(room: room, in: rooms.filter(\.isLive))
                     showPlayer = true
                 } label: {
                     roomRow(room)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    if followedUIDs.contains(room.uid) {
+                        Button(role: .destructive) {
+                            Task { await toggleFollow(room, follow: false) }
+                        } label: { Label("取消关注", systemImage: "heart.slash") }
+                    } else {
+                        Button {
+                            Task { await toggleFollow(room, follow: true) }
+                        } label: { Label("关注", systemImage: "heart") }
+                    }
+                }
             }
         }
     }
@@ -253,11 +267,17 @@ struct LiveListView: View {
             Spacer(minLength: 8)
 
             VStack(alignment: .trailing, spacing: 5) {
-                LiveBadge()
-                if room.online > 0 {
-                    Text(room.onlineText)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.8))
+                if room.isLive {
+                    LiveBadge()
+                    if room.online > 0 {
+                        Text("\(room.onlineText) 人")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.8))
+                    }
+                } else {
+                    Text("未开播")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.red)
                 }
             }
         }
@@ -353,7 +373,11 @@ struct LiveListView: View {
         async let following = fetchFollowing()
         let (recommendedResult, followingResult) = await (recommended, following)
         if let recommendedResult { recommendedRooms = recommendedResult }
-        if let followingResult { followingRooms = followingResult }
+        if let followingResult {
+            followingRooms = followingResult
+            followedUIDs = Set(followingResult.map(\.uid))
+            LiveNotifier.shared.noteKnownLive(followingResult)
+        }
         isLoading = false
     }
 
@@ -373,6 +397,15 @@ struct LiveListView: View {
         } catch {
             // Following failing should not blank the whole page.
             return nil
+        }
+    }
+
+    private func toggleFollow(_ room: LiveRoom, follow: Bool) async {
+        guard session.isLoggedIn else { showLogin = true; return }
+        BilibiliAPI.shared.cookie = session.cookie
+        if await BilibiliAPI.shared.setFollowing(uid: room.uid, follow: follow) {
+            if follow { followedUIDs.insert(room.uid) } else { followedUIDs.remove(room.uid) }
+            await load()
         }
     }
 

@@ -5,6 +5,11 @@ struct BilibiliLiveApp: App {
     @StateObject private var session = SessionStore()
     @StateObject private var player = LivePlayer()
     @State private var showSplash = true
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        LiveNotifier.shared.registerBackgroundTask { KeychainStore.load() ?? "" }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -20,6 +25,8 @@ struct BilibiliLiveApp: App {
             }
             .onAppear {
                 BilibiliAPI.shared.cookie = session.cookie
+                LiveNotifier.shared.requestPermission()
+                LiveNotifier.shared.scheduleBackgroundCheck()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.9) {
                     withAnimation(.easeOut(duration: 0.45)) {
                         showSplash = false
@@ -28,6 +35,11 @@ struct BilibiliLiveApp: App {
             }
             .onChange(of: session.cookie) { _, newValue in
                 BilibiliAPI.shared.cookie = newValue
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background {
+                    LiveNotifier.shared.scheduleBackgroundCheck()
+                }
             }
             .onChange(of: session.user) { _, newValue in
                 LiveActivityManager.shared.danmuUID = newValue?.mid ?? 0

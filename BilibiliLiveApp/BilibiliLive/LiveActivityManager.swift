@@ -48,7 +48,7 @@ final class LiveActivityManager {
         }
         danmaku.onWatchedCount = { [weak self] count in
             guard let self else { return }
-            self.onlineText = Self.formatCount(count) + " 人气"
+            self.onlineText = Self.formatCount(count) + " 人"
             self.scheduleUpdate()
         }
     }
@@ -56,7 +56,7 @@ final class LiveActivityManager {
     func start(room: LiveRoom) {
         self.room = room
         messages = [DanmuLine(text: "弹幕连接中…", avatarJPEG: nil)]
-        onlineText = room.online > 0 ? room.onlineText + " 人气" : ""
+        onlineText = room.online > 0 ? room.onlineText + " 人" : ""
         isPlaying = true
         coverJPEG = nil
         danmaku.start(roomId: room.roomId, uid: danmuUID)
@@ -186,14 +186,14 @@ final class LiveActivityManager {
     private func scheduleUpdate(force: Bool = false) {
         guard activity != nil else { return }
         let elapsed = Date().timeIntervalSince(lastUpdate)
-        if force || elapsed >= 4 {
+        if force || elapsed >= 1.2 {
             pendingUpdate?.cancel()
             pendingUpdate = nil
             pushUpdate()
             return
         }
         guard pendingUpdate == nil else { return }
-        let delay = 4 - elapsed
+        let delay = 1.2 - elapsed
         pendingUpdate = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard let self, !Task.isCancelled else { return }
