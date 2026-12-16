@@ -277,12 +277,25 @@ final class BilibiliAPI {
             .sorted { $0.isLive && !$1.isLive }
     }
 
-    /// Follow (act 1) or unfollow (act 2) a streamer. Needs login.
-    func onlineCount(roomId: Int) async -> Int {
-        guard let dict = try? await getJSON("https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByRoom?room_id=\(roomId)"),
-              let data = dict["data"] as? [String: Any],
-              let info = data["room_info"] as? [String: Any] else { return 0 }
-        return intValue(info["online"])
+    /// True current online viewers. NOTE: getInfoByRoom's room_info.online
+    /// and Room/get_info's data.online are popularity (人气值), NOT viewers,
+    /// despite the field name. The real online count is getOnlineGoldRank's
+    /// onlineNum (same magnitude as danmaku ONLINE_RANK_COUNT). Returns 0
+    /// when unknown; callers must show nothing rather than fall back to
+    /// popularity.
+    func onlineCount(roomId: Int, uid: Int = 0) async -> Int {
+        var ruid = uid
+        if ruid <= 0 {
+            guard let dict = try? await getJSON("https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByRoom?room_id=\(roomId)"),
+                  let data = dict["data"] as? [String: Any] else { return 0 }
+            if let info = data["room_info"] as? [String: Any] { ruid = intValue(info["uid"]) }
+            if ruid <= 0, let anchor = data["anchor_info"] as? [String: Any],
+               let base = anchor["base_info"] as? [String: Any] { ruid = intValue(base["uid"]) }
+            guard ruid > 0 else { return 0 }
+        }
+        guard let dict = try? await getJSON("https://api.live.bilibili.com/xlive/general-interface/v1/rank/getOnlineGoldRank?ruid=\(ruid)&roomId=\(roomId)&page=1&pageSize=1"),
+              let data = dict["data"] as? [String: Any] else { return 0 }
+        return intValue(data["onlineNum"])
     }
 
     func followedUIDs(vmid: Int) async -> Set<Int> {
@@ -297,6 +310,7 @@ final class BilibiliAPI {
         return result
     }
 
+    /// Follow (act 1) or unfollow (act 2) a streamer. Needs login.
     func setFollowing(uid: Int, follow: Bool) async -> Bool {
         var csrf = ""
         for part in cookie.split(separator: ";") {
@@ -325,6 +339,9 @@ final class BilibiliAPI {
               let data = dict["data"] as? [String: Any] else { return room }
         let cover = stringValue(data, ["user_cover", "keyframe", "cover"])
         let title = stringValue(data, ["title"])
+        // data["online"] here is popularity, not viewers; fetch true online.
+        let trueOnline = await onlineCount(roomId: room.roomId,
+                                           uid: room.uid != 0 ? room.uid : intValue(data["uid"]))
         return LiveRoom(
             roomId: room.roomId,
             uid: room.uid != 0 ? room.uid : intValue(data["uid"]),
@@ -332,7 +349,7 @@ final class BilibiliAPI {
             title: title.isEmpty ? room.title : title,
             cover: cover.isEmpty ? room.cover : cover,
             face: room.face,
-            online: intValue(data["online"]) != 0 ? intValue(data["online"]) : room.online,
+            online: trueOnline > 0 ? trueOnline : room.online,
             areaName: room.areaName
         )
     }

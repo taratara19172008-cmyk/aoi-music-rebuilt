@@ -387,7 +387,7 @@ struct LiveListView: View {
 
     private func refreshOnlineCounts() async {
         for room in recommendedRooms + followingRooms {
-            let count = await BilibiliAPI.shared.onlineCount(roomId: room.roomId)
+            let count = await BilibiliAPI.shared.onlineCount(roomId: room.roomId, uid: room.uid)
             if count > 0 {
                 if let i = recommendedRooms.firstIndex(where: { $0.roomId == room.roomId }) { recommendedRooms[i].online = count }
                 if let i = followingRooms.firstIndex(where: { $0.roomId == room.roomId }) { followingRooms[i].online = count }
