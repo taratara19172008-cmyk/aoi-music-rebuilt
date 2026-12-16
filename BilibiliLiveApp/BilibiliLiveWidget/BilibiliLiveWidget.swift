@@ -56,9 +56,10 @@ struct BilibiliLiveActivityWidget: Widget {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(context.state.title)
-                    .font(.custom("LXGWWenKaiMono-Regular", size: 17))
+                    .font(.custom("LXGWWenKaiMono-Regular", size: 16))
                     .foregroundStyle(.white)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.55)
                 Spacer(minLength: 0)
                 Image(systemName: context.state.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
                     .font(.subheadline)
@@ -72,9 +73,10 @@ struct BilibiliLiveActivityWidget: Widget {
                     .padding(.vertical, 2)
                     .background(Color.red, in: Capsule())
                 Text(context.state.uname)
-                    .font(.custom("LXGWWenKaiMono-Regular", size: 15))
+                    .font(.custom("LXGWWenKaiMono-Regular", size: 14))
                     .foregroundStyle(.white.opacity(0.85))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                 if !context.state.onlineText.isEmpty {
                     Text(context.state.onlineText)
                         .font(.custom("LXGWWenKaiMono-Regular", size: 12))
@@ -86,9 +88,10 @@ struct BilibiliLiveActivityWidget: Widget {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(context.state.messages.suffix(3).enumerated()), id: \.offset) { _, line in
                     Text(line.text)
-                        .font(.custom("LXGWWenKaiMono-Regular", size: 16))
+                        .font(.custom("LXGWWenKaiMono-Regular", size: 15))
                         .foregroundStyle(.white)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.5)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
