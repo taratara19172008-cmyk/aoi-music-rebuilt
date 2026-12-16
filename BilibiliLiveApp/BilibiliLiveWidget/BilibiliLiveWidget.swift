@@ -56,7 +56,7 @@ struct BilibiliLiveActivityWidget: Widget {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(context.state.title)
-                    .font(.headline)
+                    .font(.custom("LXGWWenKaiMono-Regular", size: 17))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -66,18 +66,18 @@ struct BilibiliLiveActivityWidget: Widget {
             }
             HStack(spacing: 6) {
                 Text("LIVE")
-                    .font(.caption2.weight(.bold))
+                    .font(.custom("LXGWWenKaiMono-Regular", size: 11))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Color.red, in: Capsule())
                 Text(context.state.uname)
-                    .font(.subheadline)
+                    .font(.custom("LXGWWenKaiMono-Regular", size: 15))
                     .foregroundStyle(.white.opacity(0.85))
                     .lineLimit(1)
                 if !context.state.onlineText.isEmpty {
                     Text(context.state.onlineText)
-                        .font(.caption)
+                        .font(.custom("LXGWWenKaiMono-Regular", size: 12))
                         .foregroundStyle(.white.opacity(0.75))
                         .lineLimit(1)
                 }
