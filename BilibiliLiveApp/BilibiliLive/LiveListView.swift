@@ -270,7 +270,7 @@ struct LiveListView: View {
                 if room.isLive {
                     LiveBadge()
                     if room.online > 0 {
-                        Text("\(room.onlineText) 人")
+                        Text("")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.8))
                     }
@@ -390,7 +390,7 @@ struct LiveListView: View {
                 return try await BilibiliAPI.shared.recommendedRooms()
             } catch {
                 if attempt == 3 {
-                    errorMessage = (error as? LocalizedError)?.errorDescription ?? "推荐直播加载失败"
+                    Task { try? await Task.sleep(nanoseconds: 20_000_000_000); await load() }
                     return nil
                 }
                 try? await Task.sleep(nanoseconds: UInt64(attempt + 1) * 1_500_000_000)
